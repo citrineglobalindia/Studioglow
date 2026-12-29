@@ -1,0 +1,21 @@
+{
+  "name": "studioshark-retouch",
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "node scripts/fetch-assets.mjs && vite",
+    "build": "node scripts/fetch-assets.mjs && vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
+  },
+  "dependencies": {
+    "@fontsource-variable/archivo": "6.0.1",
+    "@mediapipe/tasks-vision": "1.5.0",
+    "fflate": "0.8.4",
+    "onnxruntime-web": "1.31.1"
+  },
+  "type": "module",
+  "private": true
+}
