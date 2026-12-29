@@ -10,6 +10,7 @@ const LID_B = [263,249,390,373,374,380,381,382,362];
 const BROW_A = [70,63,105,66,107,55,65,52,53,46];
 const BROW_B = [300,293,334,296,336,285,295,282,283,276];
 const LIPS_OUT = [61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185];
+const NOSE_BASE = [98,97,2,326,327];
 const LIPS_IN = [78,95,88,178,87,14,317,402,318,324,308,415,310,311,312,13,82,81,80,191];
 
 type Ctx = CanvasRenderingContext2D;
@@ -25,6 +26,12 @@ function poly(ctx: Ctx, pts: Pt[], color: string, grow = 0) {
   pts.forEach((p, i) => i ? ctx.lineTo(p.x * w, p.y * h) : ctx.moveTo(p.x * w, p.y * h));
   ctx.closePath(); ctx.fillStyle = color; ctx.fill();
   if (grow > 0) { ctx.lineJoin = 'round'; ctx.lineWidth = grow * 2; ctx.strokeStyle = color; ctx.stroke(); }
+}
+function line(ctx: Ctx, pts: Pt[], color: string, width: number) {
+  const w = ctx.canvas.width, h = ctx.canvas.height;
+  ctx.beginPath();
+  pts.forEach((p, i) => i ? ctx.lineTo(p.x * w, p.y * h) : ctx.moveTo(p.x * w, p.y * h));
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = width; ctx.strokeStyle = color; ctx.stroke();
 }
 const pick = (f: Pt[], idx: number[]) => idx.map(i => f[i]);
 const dist = (a: Pt, b: Pt, w: number, h: number) => Math.hypot((a.x - b.x) * w, (a.y - b.y) * h);
@@ -54,8 +61,9 @@ export function buildRegionMask(a: Analysis, aspect: number): { data: Uint8Array
   for (const f of a.faces) {
     const ew = dist(f[33], f[133], w, h);
     for (const e of [EYE_A, EYE_B]) { poly(skin, pick(f, e), '#000', ew * 0.22); poly(eyes, pick(f, e), '#fff'); }
-    for (const b of [BROW_A, BROW_B]) poly(skin, pick(f, b), '#000', ew * 0.12);
-    poly(skin, pick(f, LIPS_OUT), '#000', ew * 0.06);
+    for (const b of [BROW_A, BROW_B]) poly(skin, pick(f, b), '#000', ew * 0.16);
+    poly(skin, pick(f, LIPS_OUT), '#000', ew * 0.1);
+    line(skin, pick(f, NOSE_BASE), '#000', ew * 0.34); // nostrils are not blemishes
     poly(teeth, pick(f, LIPS_IN), '#fff');
     // under-eye band: lower lid shifted down the face
     const dx = f[152].x - f[10].x, dy = f[152].y - f[10].y;

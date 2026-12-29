@@ -28,7 +28,11 @@ vec2 warpUV(vec2 uv){
 }`;
 
 const FS_COPY = HEAD + `uniform sampler2D u_tex; void main(){ o=texture(u_tex,v_uv); }`;
-const FS_WARP = HEAD + WARP + `uniform sampler2D u_tex; void main(){ o=texture(u_tex,warpUV(v_uv)); }`;
+// face shape + healed blemishes: everything after this pass works on the cleaned-up image
+const FS_WARP = HEAD + WARP + `uniform sampler2D u_tex; uniform sampler2D u_heal; uniform float u_healAmt;
+void main(){ vec2 w=warpUV(v_uv); vec3 c=texture(u_tex,w).rgb;
+  if(u_healAmt>0.){ vec3 s=(texture(u_heal,w).rgb*255.-128.)/127.; c+=s*abs(s)*u_healAmt; }
+  o=vec4(clamp(c,0.,1.),1.); }`;
 const FS_GAUSS = HEAD + `uniform sampler2D u_tex; uniform vec2 u_step; uniform float u_sig;
 void main(){ vec4 s=vec4(0.); float w=0.;
   for(int i=-10;i<=10;i++){ float x=float(i); float g=exp(-0.5*x*x/(u_sig*u_sig)); s+=texture(u_tex,v_uv+u_step*x)*g; w+=g; }
@@ -43,7 +47,8 @@ const FS_PREMASK = HEAD + WARP + `uniform sampler2D u_tex; uniform sampler2D u_m
 void main(){ vec3 c=texture(u_tex,v_uv).rgb; float m=texture(u_mask,warpUV(v_uv)).r; m=mix(m,1.0-m,u_invert); o=vec4(c*m,m); }`;
 
 const FS_MAIN = HEAD + WARP + `
-uniform sampler2D u_a; uniform sampler2D u_s; uniform sampler2D u_b; uniform sampler2D u_l; uniform sampler2D u_mask;
+uniform sampler2D u_a; uniform sampler2D u_s; uniform sampler2D u_b; uniform sampler2D u_l; uniform sampler2D u_l3; uniform sampler2D u_mask;
+uniform float u_even;
 uniform float u_hasSkin; uniform float u_hasMask;
 uniform float u_smooth,u_tex,u_blem,u_dc,u_teeth,u_eyes,u_sharp;
 uniform float u_expo,u_contrast,u_high,u_shad,u_sat,u_vib; uniform vec3 u_wb;
@@ -72,6 +77,12 @@ void main(){
     float dl=lum(B)-lum(Ln); float dr=(B.r-B.g)-(Ln.r-Ln.g);
     float spot=clamp(smoothstep(0.012,0.06,-dl)+smoothstep(0.012,0.05,dr),0.,1.)*lc*u_blem;
     base=mix(base,Ln+fine*min(u_tex,0.7),spot);
+    if(u_even>0.){ // pull patchy redness back to the face's broad skin tone
+      vec4 a3=texture(u_l3,v_uv); vec3 n3=a3.rgb/max(a3.a,1e-3);
+      float ex=max((base.r-base.g)-(n3.r-n3.g),0.)*u_even*smoothstep(0.15,0.5,a3.a);
+      base.r-=ex*0.8; base.g+=ex*0.12;
+      float dl2=lum(n3)-lum(base); base+=clamp(dl2,-0.04,0.04)*0.35*u_even;
+    }
     res=mix(A,base,M.r);
     float uc=M.a*u_dc*lc;
     res=mix(res,Ln+fine,0.5*uc)+uc*vec3(0.036,0.028,0.022);
@@ -105,7 +116,7 @@ interface Target { fbo: WebGLFramebuffer; tex: WebGLTexture; w: number; h: numbe
 interface Prog { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null>; }
 interface Tex { tex: WebGLTexture; w: number; h: number; }
 
-export interface RenderInput { settings: Settings; warps: Warps; faceFrac: number; before?: boolean; }
+export interface RenderInput { settings: Settings; warps: Warps; faceFrac: number; before?: boolean; /** 0..1: show the original left of this point */ split?: number; }
 
 export class Renderer {
   gl: WebGL2RenderingContext;
@@ -116,6 +127,7 @@ export class Renderer {
   private mask: Tex | null = null;      // feathered region mask
   private matte: Tex | null = null;
   private bgImg: Tex | null = null;
+  private heal: Tex | null = null;
   private black: WebGLTexture;
   readonly maxSize: number;
 
@@ -243,6 +255,11 @@ export class Renderer {
     if (!d) { if (this.matte) this.gl.deleteTexture(this.matte.tex); this.matte = null; return; }
     this.matte = this.rawTex(this.matte, d);
   }
+  /** Blemish healing delta from computeHeal(), or null to clear it. */
+  setHeal(d: { data: Uint8Array; w: number; h: number } | null) {
+    if (!d) { if (this.heal) this.gl.deleteTexture(this.heal.tex); this.heal = null; return; }
+    this.heal = this.rawTex(this.heal, d);
+  }
   setBackgroundImage(source: TexImageSource | null, w = 0, h = 0) {
     const gl = this.gl; if (this.bgImg) gl.deleteTexture(this.bgImg.tex); this.bgImg = null;
     if (!source) return;
@@ -252,7 +269,17 @@ export class Renderer {
   get hasMatte() { return !!this.matte; }
   get hasBackgroundImage() { return !!this.bgImg; }
 
-  render({ settings: s, warps, faceFrac, before }: RenderInput) {
+  render(input: RenderInput) {
+    const gl = this.gl, src = this.src; if (!src) return;
+    this.draw(input);
+    if (input.split != null && !input.before) {
+      gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, Math.round(input.split * this.canvas.width), this.canvas.height);
+      this.pass('copy', null, { u_tex: src.tex });
+      gl.disable(gl.SCISSOR_TEST);
+    }
+  }
+
+  private draw({ settings: s, warps, faceFrac, before }: RenderInput) {
     const gl = this.gl, src = this.src; if (!src) return;
     const W = src.w, H = src.h, aspect = W / H;
     if (before) { this.pass('copy', null, { u_tex: src.tex }); return; }
@@ -262,29 +289,33 @@ export class Renderer {
 
     // 1. face shape
     let A = src.tex;
-    if (warps.n > 0) {
+    const healAmt = this.heal ? Math.min(1, v('blemish') * 1.5) : 0;
+    if (warps.n > 0 || healAmt > 0) {
       const t = this.target('A', W, H);
-      this.pass('warp', t, { u_tex: src.tex }, u => this.warpUniforms(u, warps, aspect)); A = t.tex;
+      this.pass('warp', t, { u_tex: src.tex, u_heal: this.heal?.tex ?? this.black }, u => { this.warpUniforms(u, warps, aspect); gl.uniform1f(u.u_healAmt ?? null, healAmt); });
+      A = t.tex;
     }
     // 2. frequency layers
     const S = this.blur('S', A, W, H, Math.max(1.2, fs * 0.0045), false).tex;
-    const needSkin = !!this.mask && (s.smooth > 0 || s.blemish > 0 || s.darkCircles > 0);
-    let B = this.black, L = this.black;
+    const needSkin = !!this.mask && (s.smooth > 0 || s.blemish > 0 || s.darkCircles > 0 || s.evenTone > 0);
+    let B = this.black, L = this.black, L3 = this.black;
     if (needSkin) {
       B = this.blur('B', A, W, H, fs * 0.02, true, 0.075).tex;
       const pm = this.target('pm', W / 2, H / 2, true);
       this.pass('premask', pm, { u_tex: A, u_mask: mask }, u => { this.warpUniforms(u, warps, aspect); gl.uniform1f(u.u_invert ?? null, 0); });
       L = this.blur('L', pm.tex, pm.w, pm.h, fs * 0.04 / 2, true).tex;
+      if (s.evenTone > 0) L3 = this.blur('L3', pm.tex, pm.w, pm.h, fs * 0.2 / 2, true).tex;
     }
     // 3. retouch + colour
     const useBg = s.bgMode !== 'none' && !!this.matte && (s.bgMode !== 'image' || !!this.bgImg);
     const C = useBg ? this.target('C', W, H) : null;
     const t = v('temp'), ti = v('tint');
-    this.pass('main', C, { u_a: A, u_s: S, u_b: B, u_l: L, u_mask: mask }, u => {
+    this.pass('main', C, { u_a: A, u_s: S, u_b: B, u_l: L, u_l3: L3, u_mask: mask }, u => {
+      gl.uniform1f(u.u_even ?? null, v('evenTone'));
       this.warpUniforms(u, warps, aspect);
       gl.uniform1f(u.u_hasSkin ?? null, needSkin ? 1 : 0); gl.uniform1f(u.u_hasMask ?? null, this.mask ? 1 : 0);
       gl.uniform1f(u.u_smooth ?? null, v('smooth')); gl.uniform1f(u.u_tex ?? null, v('texture'));
-      gl.uniform1f(u.u_blem ?? null, v('blemish')); gl.uniform1f(u.u_dc ?? null, v('darkCircles'));
+      gl.uniform1f(u.u_blem ?? null, this.heal ? 0 : v('blemish')); gl.uniform1f(u.u_dc ?? null, v('darkCircles'));
       gl.uniform1f(u.u_teeth ?? null, v('teeth')); gl.uniform1f(u.u_eyes ?? null, v('eyes')); gl.uniform1f(u.u_sharp ?? null, v('sharpen'));
       gl.uniform1f(u.u_expo ?? null, Math.pow(2, v('exposure') * 1.5)); gl.uniform1f(u.u_contrast ?? null, v('contrast'));
       gl.uniform1f(u.u_high ?? null, v('highlights')); gl.uniform1f(u.u_shad ?? null, v('shadows'));

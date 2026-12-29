@@ -8,6 +8,7 @@ export interface Analysis {
   skin: Mask | null;      // skin confidence (face + body)
   person: Mask | null;    // coarse person confidence, fallback matte
   matte: Mask | null;     // fine alpha matte, filled in when a background tool is used
+  heal?: { data: Uint8Array; w: number; h: number; spots: number } | null; // blemish healing delta; undefined = not computed yet
 }
 
 let landmarker: FaceLandmarker | null = null;
@@ -60,13 +61,16 @@ export async function analyze(src: HTMLCanvasElement): Promise<Analysis> {
   return { faces, skin, person, matte: null };
 }
 
+/** One place that configures ONNX Runtime Web for every model. */
+export function ortSession(url: string): Promise<ort.InferenceSession> {
+  ort.env.wasm.wasmPaths = '/ort/'; // separate runtime files, so worker threads do not load the app bundle
+  ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+  return ort.InferenceSession.create(url, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+}
+
 /** Portrait matting (MODNet). Slower than analyze(), so it only runs when a background tool needs it. */
 export async function computeMatte(src: HTMLCanvasElement): Promise<Mask> {
-  if (!matting) {
-    ort.env.wasm.wasmPaths = '/ort/'; // separate runtime files, so worker threads do not load the app bundle
-    ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
-    matting = await ort.InferenceSession.create('/models/modnet.onnx', { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
-  }
+  matting ??= await ortSession('/models/modnet.onnx');
   // model wants the short side near 512 and both sides divisible by 32
   const scale = 512 / Math.min(src.width, src.height);
   const w = Math.max(32, Math.round(src.width * scale / 32) * 32);

@@ -2,7 +2,7 @@ export type BgMode = 'none' | 'remove' | 'color' | 'blur' | 'image';
 
 export interface Settings {
   // skin
-  smooth: number; texture: number; blemish: number; darkCircles: number; teeth: number; eyes: number;
+  smooth: number; texture: number; blemish: number; evenTone: number; darkCircles: number; teeth: number; eyes: number;
   // face shape
   slim: number; jaw: number; chin: number; nose: number; eyeSize: number; lips: number; smile: number;
   // colour
@@ -13,7 +13,7 @@ export interface Settings {
 }
 
 export const DEFAULTS: Settings = {
-  smooth: 0, texture: 70, blemish: 0, darkCircles: 0, teeth: 0, eyes: 0,
+  smooth: 0, texture: 70, blemish: 0, evenTone: 0, darkCircles: 0, teeth: 0, eyes: 0,
   slim: 0, jaw: 0, chin: 0, nose: 0, eyeSize: 0, lips: 0, smile: 0,
   exposure: 0, contrast: 0, highlights: 0, shadows: 0,
   temp: 0, tint: 0, saturation: 0, vibrance: 0, sharpen: 0,
@@ -28,6 +28,7 @@ export const GROUPS: Group[] = [
     { key: 'smooth', label: 'Smooth skin', min: 0, max: 100 },
     { key: 'texture', label: 'Keep texture', min: 0, max: 100 },
     { key: 'blemish', label: 'Remove blemishes', min: 0, max: 100 },
+    { key: 'evenTone', label: 'Even skin tone', min: 0, max: 100 },
     { key: 'darkCircles', label: 'Dark circles', min: 0, max: 100 },
     { key: 'teeth', label: 'Whiten teeth', min: 0, max: 100 },
     { key: 'eyes', label: 'Brighten eyes', min: 0, max: 100 },
@@ -57,10 +58,10 @@ export const GROUPS: Group[] = [
 export interface Preset { name: string; builtin?: boolean; values: Partial<Settings>; }
 
 export const BUILTIN_PRESETS: Preset[] = [
-  { name: 'Natural clean-up', builtin: true, values: { smooth: 35, texture: 85, blemish: 50, darkCircles: 30, teeth: 20, eyes: 15 } },
-  { name: 'Studio headshot', builtin: true, values: { smooth: 50, texture: 75, blemish: 70, darkCircles: 45, teeth: 35, eyes: 30, contrast: 8, sharpen: 20, slim: 8 } },
-  { name: 'Wedding glow', builtin: true, values: { smooth: 60, texture: 65, blemish: 70, darkCircles: 50, teeth: 40, eyes: 35, exposure: 6, temp: 10, vibrance: 15, shadows: 12, highlights: -10 } },
-  { name: 'Soft matte', builtin: true, values: { smooth: 45, texture: 70, blemish: 60, darkCircles: 40, contrast: -12, shadows: 20, saturation: -10, temp: 4 } },
+  { name: 'Natural clean-up', builtin: true, values: { smooth: 35, texture: 85, blemish: 70, evenTone: 40, darkCircles: 30, teeth: 20, eyes: 15 } },
+  { name: 'Studio headshot', builtin: true, values: { smooth: 50, texture: 75, blemish: 90, evenTone: 60, darkCircles: 45, teeth: 35, eyes: 30, contrast: 8, sharpen: 20, slim: 8 } },
+  { name: 'Wedding glow', builtin: true, values: { smooth: 60, texture: 65, blemish: 90, evenTone: 70, darkCircles: 50, teeth: 40, eyes: 35, exposure: 6, temp: 10, vibrance: 15, shadows: 12, highlights: -10 } },
+  { name: 'Soft matte', builtin: true, values: { smooth: 45, texture: 70, blemish: 80, evenTone: 50, darkCircles: 40, contrast: -12, shadows: 20, saturation: -10, temp: 4 } },
 ];
 
 const KEY = 'studioshark.presets.v1';

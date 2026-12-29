@@ -3,6 +3,7 @@ import { Zip, ZipPassThrough } from 'fflate';
 import { Renderer } from './engine/renderer';
 import { analyze, computeMatte, type Analysis } from './ai/analyze';
 import { buildRegionMask, buildWarps, faceScale, maskToBytes } from './ai/masks';
+import { computeHeal } from './ai/heal';
 import { DEFAULTS, GROUPS, BUILTIN_PRESETS, loadUserPresets, saveUserPresets, applyPreset, isEdited, type Settings, type Preset, type BgMode } from './settings';
 
 const PREVIEW_EDGE = 2000;   // long edge of the working preview
@@ -22,8 +23,11 @@ let preview: HTMLCanvasElement | null = null;
 let bgImage: ImageBitmap | null = null;
 let userPresets = loadUserPresets();
 let nextId = 1, selectSeq = 0, showBefore = false, exporting = false;
+let region: ReturnType<typeof buildRegionMask> | null = null; // region mask of the current photo
+let compare = false, splitPos = 0.5, healing = false;
 
 const canvas = $<HTMLCanvasElement>('canvas'), view = $('view'), stage = $('stage'), empty = $('empty');
+const sheet = $('sheet'), splitEl = $('split'), btnCompare = $<HTMLButtonElement>('btnCompare');
 const statusEl = $('status'), busyEl = $('busy'), busyText = $('busyText');
 const fileInput = $<HTMLInputElement>('file');
 const btnBefore = $<HTMLButtonElement>('btnBefore'), btnZoom = $<HTMLButtonElement>('btnZoom');
@@ -41,7 +45,7 @@ function toCanvas(src: ImageBitmap | HTMLCanvasElement, maxEdge: number): HTMLCa
 
 // ---------- view: fit, zoom, pan ----------
 const vt = { s: 1, x: 0, y: 0, fit: true };
-function applyView() { canvas.style.transform = `translate(${vt.x}px, ${vt.y}px) scale(${vt.s})`; btnZoom.textContent = vt.fit ? '100%' : 'Fit'; }
+function applyView() { sheet.style.transform = `translate(${vt.x}px, ${vt.y}px) scale(${vt.s})`; sheet.style.setProperty('--z', String(vt.s)); btnZoom.textContent = vt.fit ? '100%' : 'Fit'; }
 function fitView() {
   const r = view.getBoundingClientRect(); if (!canvas.width || !r.width) return;
   vt.s = Math.min(r.width / canvas.width, r.height / canvas.height) * 0.96;
@@ -60,6 +64,15 @@ view.addEventListener('pointerdown', e => {
   const up = () => { view.classList.remove('panning'); view.removeEventListener('pointermove', move); view.removeEventListener('pointerup', up); view.removeEventListener('pointercancel', up); };
   view.addEventListener('pointermove', move); view.addEventListener('pointerup', up); view.addEventListener('pointercancel', up);
 });
+// before/after divider
+function showSplit() { splitEl.hidden = !compare; splitEl.style.left = `${splitPos * 100}%`; btnCompare.classList.toggle('on', compare); }
+btnCompare.onclick = () => { compare = !compare; showSplit(); schedule(); };
+splitEl.addEventListener('pointerdown', e => {
+  e.stopPropagation(); splitEl.setPointerCapture(e.pointerId);
+  const move = (m: PointerEvent) => { const r = sheet.getBoundingClientRect(); splitPos = Math.max(0.02, Math.min(0.98, (m.clientX - r.left) / r.width)); showSplit(); schedule(); };
+  const up = () => { splitEl.removeEventListener('pointermove', move); splitEl.removeEventListener('pointerup', up); splitEl.removeEventListener('pointercancel', up); };
+  splitEl.addEventListener('pointermove', move); splitEl.addEventListener('pointerup', up); splitEl.addEventListener('pointercancel', up);
+});
 btnZoom.onclick = () => { if (vt.fit) { const r = view.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, 1); } else fitView(); };
 
 // ---------- rendering ----------
@@ -70,7 +83,7 @@ function schedule() {
     queued = false;
     if (!renderer || !current || !preview) return;
     const faces = current.analysis?.faces ?? [];
-    try { renderer.render({ settings: current.settings, warps: buildWarps(faces, current.settings, preview.width / preview.height), faceFrac: faceScale(faces), before: showBefore }); }
+    try { renderer.render({ settings: current.settings, warps: buildWarps(faces, current.settings, preview.width / preview.height), faceFrac: faceScale(faces), before: showBefore, split: compare ? splitPos : undefined }); }
     catch (e) { fail('Could not draw the photo', e); }
   });
 }
@@ -79,7 +92,8 @@ function describe() {
   if (!current) { statusEl.textContent = ''; return; }
   const a = current.analysis, n = a?.faces.length ?? 0;
   const size = current.w ? `${current.w} × ${current.h}` : '';
-  statusEl.textContent = [current.name, size, a ? (n === 0 ? 'no face found' : n === 1 ? '1 face' : `${n} faces`) : ''].filter(Boolean).join(', ');
+  const healed = a?.heal && current.settings.blemish > 0 ? `${a.heal.spots} blemish${a.heal.spots === 1 ? '' : 'es'} healed` : '';
+  statusEl.textContent = [current.name, size, a ? (n === 0 ? 'no face found' : n === 1 ? '1 face' : `${n} faces`) : '', healed].filter(Boolean).join(', ');
 }
 
 /** Makes sure the background matte exists for the current photo when a background tool is on. */
@@ -95,6 +109,20 @@ async function ensureMatte(seq: number) {
   if (p.analysis.matte && current === p) renderer.setMatte(maskToBytes(p.analysis.matte));
 }
 
+/** Runs blemish healing for the current photo the first time the blemish slider is used on it. */
+async function ensureHeal(seq: number) {
+  const p = current; if (!p || !p.analysis || !preview || !renderer || !region || p.settings.blemish <= 0 || healing) return;
+  if (p.analysis.heal === undefined) {
+    healing = true; busy('Healing blemishes…');
+    try { await new Promise(r => setTimeout(r, 30)); p.analysis.heal = await computeHeal(preview, p.analysis, region); }
+    catch (e) { console.warn('healing failed, using tonal fallback', e); p.analysis.heal = null; }
+    finally { healing = false; }
+    if (seq !== selectSeq) return;
+    busy(null); describe();
+  }
+  if (current === p) { renderer.setHeal(p.analysis.heal ?? null); schedule(); }
+}
+
 async function select(p: Photo) {
   const seq = ++selectSeq; current = p;
   renderFrames(); syncControls(); setEnabled();
@@ -107,7 +135,7 @@ async function select(p: Photo) {
     preview = toCanvas(bmp, PREVIEW_EDGE); bmp.close();
     renderer ??= new Renderer(canvas);
     renderer.setImage(preview, preview.width, preview.height);
-    renderer.setMask(null); renderer.setMatte(null);
+    renderer.setMask(null); renderer.setMatte(null); renderer.setHeal(null); region = null;
     fitView(); schedule(); describe();
     if (!p.analysis) {
       busy('Finding faces and skin…');
@@ -116,7 +144,10 @@ async function select(p: Photo) {
       p.analysis = a;
       if (seq !== selectSeq) return;
     }
-    renderer.setMask(buildRegionMask(p.analysis, preview.width / preview.height));
+    region = buildRegionMask(p.analysis, preview.width / preview.height);
+    renderer.setMask(region);
+    await ensureHeal(seq);
+    if (seq !== selectSeq) return;
     await ensureMatte(seq);
     if (seq !== selectSeq) return;
     busy(null); describe(); syncControls(); schedule();
@@ -166,7 +197,7 @@ function renderFrames() {
 }
 function setEnabled() {
   const on = !!current && !exporting;
-  btnBefore.disabled = btnZoom.disabled = btnExport.disabled = !on;
+  btnBefore.disabled = btnZoom.disabled = btnExport.disabled = btnCompare.disabled = !on;
   btnExportAll.disabled = !photos.length || exporting;
   btnExportAll.textContent = photos.length > 1 ? `Export all ${photos.length}` : 'Export all';
 }
@@ -187,7 +218,7 @@ btnBefore.addEventListener('keyup', () => before(false));
 const panel = $('panel');
 const controls: (() => void)[] = []; // each refreshes one control from current settings
 
-function changed() { renderFrames(); schedule(); }
+function changed() { renderFrames(); schedule(); void ensureHeal(selectSeq); }
 function group(title: string, open: boolean, ...kids: Node[]) {
   const d = el('details', { className: 'group', open }); d.append(el('summary', { textContent: title }), el('div', { className: 'body' }, ...kids)); return d;
 }
@@ -236,7 +267,7 @@ function buildPanel() {
     renderFrames(); statusEl.textContent = `Copied these edits to ${photos.length - 1} other photo${photos.length === 2 ? '' : 's'}.`;
   };
   const reset = el('button', { className: 'btn small', textContent: 'Reset photo' });
-  reset.onclick = () => { if (!current) return; current.settings = { ...DEFAULTS }; syncControls(); changed(); void ensureMatte(selectSeq); };
+  reset.onclick = () => { if (!current) return; current.settings = { ...DEFAULTS }; syncControls(); changed(); };
   panel.append(group('Looks', true, chips, el('div', { className: 'inline' }, nameIn, saveBtn), el('div', { className: 'actions' }, copyAll, reset)));
 
   // slider groups
@@ -301,8 +332,11 @@ async function renderFull(p: Photo): Promise<{ blob: Blob; name: string }> {
   p.analysis ??= await analyze(getSmall());
   const a = p.analysis, s = p.settings;
   if (s.bgMode !== 'none' && !a.matte) { try { a.matte = await computeMatte(getSmall()); } catch { a.matte = a.person; } }
+  const reg = buildRegionMask(a, aspect);
+  if (s.blemish > 0 && a.heal === undefined) { try { a.heal = await computeHeal(getSmall(), a, reg); } catch { a.heal = null; } }
   exportR.setImage(full, full.width, full.height);
-  exportR.setMask(buildRegionMask(a, aspect));
+  exportR.setMask(reg);
+  exportR.setHeal(s.blemish > 0 ? a.heal ?? null : null);
   exportR.setMatte(s.bgMode !== 'none' && a.matte ? maskToBytes(a.matte) : null);
   exportR.setBackgroundImage(bgImage, bgImage?.width, bgImage?.height);
   exportR.render({ settings: s, warps: buildWarps(a.faces, s, aspect), faceFrac: faceScale(a.faces) });
