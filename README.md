@@ -23,3 +23,7 @@ Portrait retouching that runs entirely in the browser. Photos are never uploaded
 - `src/main.ts` is the editor.
 
 The site must be served with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` (see `vercel.json`) so background matting can use several threads.
+
+## Deploy
+
+Pushes to `main` deploy automatically to https://studioshark-retouch.vercel.app through the connected Vercel project.
