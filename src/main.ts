@@ -3,13 +3,13 @@ import { Zip, ZipPassThrough } from 'fflate';
 import { Renderer } from './engine/renderer';
 import { analyze, computeMatte, type Analysis } from './ai/analyze';
 import { buildRegionMask, buildWarps, faceScale, maskToBytes } from './ai/masks';
-import { computeHeal, type MarkLevel } from './ai/heal';
+import { computeHeal, healStroke, undoStroke, combineHeal, newManual, type MarkLevel, type Manual } from './ai/heal';
 import { DEFAULTS, GROUPS, BUILTIN_PRESETS, loadUserPresets, saveUserPresets, applyPreset, isEdited, type Settings, type Preset, type BgMode, type Marks } from './settings';
 
 const PREVIEW_EDGE = 2000;   // long edge of the working preview
 const EXPORT_EDGE = 6000;    // long edge cap for exports
 
-interface Photo { id: number; file: File; name: string; thumb: string; settings: Settings; analysis?: Analysis; w?: number; h?: number; }
+interface Photo { id: number; file: File; name: string; thumb: string; settings: Settings; analysis?: Analysis; w?: number; h?: number; manual?: Manual; }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...kids: (Node | string)[]): HTMLElementTagNameMap[K] {
@@ -25,9 +25,11 @@ let userPresets = loadUserPresets();
 let nextId = 1, selectSeq = 0, showBefore = false, exporting = false;
 let region: ReturnType<typeof buildRegionMask> | null = null; // region mask of the current photo
 let compare = false, splitPos = 0.5, healing = false;
+let picking = false, brushPx = 26; // hand-picked mark removal: on/off and brush diameter in screen pixels
 
 const canvas = $<HTMLCanvasElement>('canvas'), view = $('view'), stage = $('stage'), empty = $('empty');
 const sheet = $('sheet'), splitEl = $('split'), btnCompare = $<HTMLButtonElement>('btnCompare');
+const paint = $<HTMLCanvasElement>('paint'), brushEl = $('brush');
 const statusEl = $('status'), busyEl = $('busy'), busyText = $('busyText');
 const fileInput = $<HTMLInputElement>('file');
 const btnBefore = $<HTMLButtonElement>('btnBefore'), btnZoom = $<HTMLButtonElement>('btnZoom');
@@ -57,7 +59,16 @@ function zoomAt(cx: number, cy: number, s: number) {
 }
 new ResizeObserver(() => { if (vt.fit) fitView(); }).observe(view);
 view.addEventListener('wheel', e => { e.preventDefault(); const r = view.getBoundingClientRect(); zoomAt(e.clientX - r.left, e.clientY - r.top, vt.s * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+const toPhoto = (e: PointerEvent) => { const r = sheet.getBoundingClientRect(); return [(e.clientX - r.left) / vt.s, (e.clientY - r.top) / vt.s]; };
+function moveBrush(e: PointerEvent) {
+  const r = stage.getBoundingClientRect();
+  brushEl.hidden = !picking; brushEl.style.width = brushEl.style.height = `${brushPx}px`;
+  brushEl.style.left = `${e.clientX - r.left}px`; brushEl.style.top = `${e.clientY - r.top}px`;
+}
+view.addEventListener('pointermove', e => { if (picking) moveBrush(e); });
+view.addEventListener('pointerleave', () => { brushEl.hidden = true; });
 view.addEventListener('pointerdown', e => {
+  if (picking && e.button === 0 && !e.altKey) { startPick(e); return; }
   view.setPointerCapture(e.pointerId); view.classList.add('panning');
   const sx = e.clientX - vt.x, sy = e.clientY - vt.y;
   const move = (m: PointerEvent) => { vt.x = m.clientX - sx; vt.y = m.clientY - sy; vt.fit = false; applyView(); };
@@ -93,7 +104,8 @@ function describe() {
   const a = current.analysis, n = a?.faces.length ?? 0;
   const size = current.w ? `${current.w} × ${current.h}` : '';
   const h = a?.heals[current.settings.marks];
-  const healed = h ? `${h.spots} mark${h.spots === 1 ? '' : 's'} removed` : '';
+  const picks = current.manual?.undo.length ?? 0;
+  const healed = [h ? `${h.spots} mark${h.spots === 1 ? '' : 's'} removed` : '', picks ? `${picks} picked by hand` : ''].filter(Boolean).join(' + ');
   statusEl.textContent = [current.name, size, a ? (n === 0 ? 'no face found' : n === 1 ? '1 face' : `${n} faces`) : '', healed].filter(Boolean).join(', ');
 }
 
@@ -110,21 +122,53 @@ async function ensureMatte(seq: number) {
   if (p.analysis.matte && current === p) renderer.setMatte(maskToBytes(p.analysis.matte));
 }
 
+/** Sends the automatic result plus any hand-picked removals to the renderer. */
+function applyHeal() {
+  const p = current; if (!p || !renderer) return;
+  const auto = p.settings.marks === 'off' ? null : p.analysis?.heals[p.settings.marks];
+  renderer.setHeal(combineHeal(auto, p.manual)); describe(); schedule();
+}
+
+/** One brush stroke: the user paints over a mark and only that area is refilled. */
+function startPick(e: PointerEvent) {
+  const p = current; if (!p || !preview || healing) return;
+  view.setPointerCapture(e.pointerId);
+  const radius = brushPx / 2 / vt.s, pts = [toPhoto(e)];
+  if (paint.width !== preview.width || paint.height !== preview.height) { paint.width = preview.width; paint.height = preview.height; }
+  const pc = paint.getContext('2d')!;
+  const dot = (q: number[]) => { pc.fillStyle = 'rgba(240, 168, 58, 0.55)'; pc.beginPath(); pc.arc(q[0], q[1], radius, 0, Math.PI * 2); pc.fill(); };
+  dot(pts[0]);
+  const move = (m: PointerEvent) => { const q = toPhoto(m), l = pts[pts.length - 1]; if (Math.hypot(q[0] - l[0], q[1] - l[1]) > radius * 0.4) { pts.push(q); dot(q); } };
+  const up = async () => {
+    view.removeEventListener('pointermove', move); view.removeEventListener('pointerup', up); view.removeEventListener('pointercancel', up);
+    healing = true; busy('Removing the mark…');
+    try {
+      await new Promise(r => setTimeout(r, 20));
+      const auto = p.settings.marks === 'off' ? null : p.analysis?.heals[p.settings.marks];
+      p.manual ??= newManual(preview!.width, preview!.height);
+      healStroke(preview!, combineHeal(auto, p.manual), p.manual, pts, radius);
+    } catch (err) { fail('Could not remove that mark', err); }
+    finally { healing = false; pc.clearRect(0, 0, paint.width, paint.height); busy(null); }
+    if (current === p) { applyHeal(); syncControls(); renderFrames(); }
+  };
+  view.addEventListener('pointermove', move); view.addEventListener('pointerup', up); view.addEventListener('pointercancel', up);
+}
+
 /** Runs face mark removal for the current photo at the chosen level; each level is computed once per photo. */
 async function ensureHeal(seq: number) {
   const p = current; if (!p || !p.analysis || !preview || !renderer || !region || healing) return;
   const level = p.settings.marks;
-  if (level === 'off') { renderer.setHeal(null); return; }
+  if (level === 'off') { applyHeal(); return; }
   if (p.analysis.heals[level] === undefined) {
     healing = true; busy('Removing face marks…');
-    try { await new Promise(r => setTimeout(r, 30)); p.analysis.heals[level] = await computeHeal(preview, p.analysis, region, level as MarkLevel); }
+    try { await new Promise(r => setTimeout(r, 30)); p.analysis.heals[level] = await computeHeal(preview, p.analysis, region, level as MarkLevel, busy); }
     catch (e) { console.warn('mark removal failed', e); p.analysis.heals[level] = null; }
     finally { healing = false; }
     if (seq !== selectSeq) return;
     busy(null);
     if (current === p && p.settings.marks !== level) { void ensureHeal(seq); return; } // level changed while working
   }
-  if (current === p) { renderer.setHeal(p.analysis.heals[level] ?? null); describe(); schedule(); }
+  if (current === p) applyHeal();
 }
 
 async function select(p: Photo) {
@@ -286,7 +330,7 @@ function buildPanel() {
     renderFrames(); statusEl.textContent = `Copied these edits to ${photos.length - 1} other photo${photos.length === 2 ? '' : 's'}.`;
   };
   const reset = el('button', { className: 'btn small', textContent: 'Reset photo' });
-  reset.onclick = () => { if (!current) return; current.settings = { ...DEFAULTS }; syncControls(); changed(); };
+  reset.onclick = () => { if (!current) return; current.settings = { ...DEFAULTS }; current.manual = undefined; syncControls(); changed(); };
   panel.append(group('Looks', true, chips, el('div', { className: 'inline' }, nameIn, saveBtn), el('div', { className: 'actions' }, copyAll, reset)));
 
   // slider groups
@@ -301,8 +345,27 @@ function buildPanel() {
         controls.push(() => { b.setAttribute('aria-pressed', String((current?.settings.marks ?? 'off') === m)); b.disabled = !current; });
         segM.append(b);
       }
+      // hand-picked removal
+      const pickBtn = el('button', { className: 'btn small', textContent: 'Pick marks by hand' });
+      const undoBtn = el('button', { className: 'btn small', textContent: 'Undo pick' });
+      const clearBtn = el('button', { className: 'btn small', textContent: 'Clear picks' });
+      const sizeIn = el('input', { type: 'range', id: 'brushSize', min: '8', max: '90', step: '1', value: String(brushPx) });
+      const sizeOut = el('output', { textContent: String(brushPx) });
+      const sizeRow = el('div', { className: 'row' }, el('label', { htmlFor: 'brushSize', textContent: 'Brush size' }), sizeOut, sizeIn);
+      const pickNote = el('p', { className: 'note', textContent: 'Click a mark, or drag across it. Only the area under the brush changes. Scroll to zoom in; hold Alt and drag to move the photo.' });
+      sizeIn.oninput = () => { brushPx = Number(sizeIn.value); sizeOut.textContent = sizeIn.value; };
+      pickBtn.onclick = () => { if (!current) return; picking = !picking; view.classList.toggle('picking', picking); if (!picking) brushEl.hidden = true; syncControls(); };
+      undoBtn.onclick = () => { if (current?.manual && undoStroke(current.manual)) { applyHeal(); syncControls(); } };
+      clearBtn.onclick = () => { if (!current?.manual) return; current.manual = undefined; applyHeal(); syncControls(); };
+      controls.push(() => {
+        const n = current?.manual?.undo.length ?? 0;
+        if (!current && picking) { picking = false; view.classList.remove('picking'); brushEl.hidden = true; }
+        pickBtn.disabled = !current; pickBtn.classList.toggle('on', picking); pickBtn.textContent = picking ? 'Done picking' : 'Pick marks by hand';
+        undoBtn.disabled = clearBtn.disabled = !n; sizeRow.hidden = pickNote.hidden = !picking;
+      });
       kids.unshift(el('div', { className: 'field' }, el('span', { className: 'field-label', textContent: 'Remove face marks' }), segM,
-        el('p', { className: 'note', textContent: 'Removes spots, pimples and dark marks from open skin only. Beard, hairline, ears, lips and the shape of the nose are left untouched.' })));
+        el('p', { className: 'note', textContent: 'Removes spots, pimples and dark marks from open skin only. Beard, hairline, ears, lips and the shape of the nose are left untouched.' }),
+        el('div', { className: 'actions' }, pickBtn, undoBtn, clearBtn), sizeRow, pickNote));
     }
     if (g.id === 'face') {
       const note = el('p', { className: 'note' });
@@ -367,7 +430,7 @@ async function renderFull(p: Photo): Promise<{ blob: Blob; name: string }> {
   if (s.marks !== 'off' && a.heals[s.marks] === undefined) { try { a.heals[s.marks] = await computeHeal(getSmall(), a, reg, s.marks); } catch { a.heals[s.marks] = null; } }
   exportR.setImage(full, full.width, full.height);
   exportR.setMask(reg);
-  exportR.setHeal(s.marks !== 'off' ? a.heals[s.marks] ?? null : null);
+  exportR.setHeal(combineHeal(s.marks !== 'off' ? a.heals[s.marks] : null, p.manual));
   exportR.setMatte(s.bgMode !== 'none' && a.matte ? maskToBytes(a.matte) : null);
   exportR.setBackgroundImage(bgImage, bgImage?.width, bgImage?.height);
   exportR.render({ settings: s, warps: buildWarps(a.faces, s, aspect), faceFrac: faceScale(a.faces) });

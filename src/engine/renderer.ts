@@ -289,7 +289,7 @@ export class Renderer {
 
     // 1. face shape
     let A = src.tex;
-    const healAmt = this.heal && s.marks !== 'off' ? 1 : 0;
+    const healAmt = this.heal ? 1 : 0;
     if (warps.n > 0 || healAmt > 0) {
       const t = this.target('A', W, H);
       this.pass('warp', t, { u_tex: src.tex, u_heal: this.heal?.tex ?? this.black }, u => { this.warpUniforms(u, warps, aspect); gl.uniform1f(u.u_healAmt ?? null, healAmt); });

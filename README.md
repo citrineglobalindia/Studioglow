@@ -15,12 +15,12 @@ HEIC photos are decoded in the browser with `heic-to` (libheif, LGPL-3.0), loade
     npm install
     npm run dev
 
-`npm run build` downloads the four AI models into `public/models` and copies the runtime files from `node_modules`, then builds to `dist`.
+`npm run build` downloads the three AI models into `public/models` and copies the runtime files from `node_modules`, then builds to `dist`.
 
 ## How it works
 
 - `src/ai/analyze.ts` finds faces (MediaPipe Face Landmarker), skin (MediaPipe selfie multiclass segmenter) and the background matte (MODNet through ONNX Runtime Web). All three models are Apache-2.0.
-- `src/ai/heal.ts` removes face marks: per-face anomaly detection (hysteresis, shape filter), a protection map (hair and beard by texture and darkness, hair segmentation, shape edges, lips), an island test (a mark must sit inside even, open skin), then MI-GAN inpainting (MIT) on a 512px face crop. Faces with landmarks use the exact outline; faces without (profiles, sunglasses) are found from the skin map and treated more cautiously. Set `window.__HEAL_DEBUG = []` before loading a photo to collect the masks for inspection.
+- `src/ai/heal.ts` removes face marks. Detection: per-face anomaly detection (hysteresis, shape filter), a protection map (hair and beard by texture and darkness, hair segmentation, shape edges, lips) and an island test (a mark must sit inside even, open skin). Large faces are processed in full-resolution tiles so small marks are not lost. Fill: a healing-brush fill, with tone solved as a membrane between the surrounding skin tones and texture transplanted from the calmest matching patch nearby; nothing is generated. The same fill powers "Pick marks by hand", with per-stroke undo. Set `window.__HEAL_DEBUG = []` before loading a photo to collect the masks for inspection.
 - `src/ai/masks.ts` turns landmarks into region masks and liquify warps.
 - `src/engine/renderer.ts` is the WebGL2 pipeline: warp, frequency separation, skin retouch, colour, background.
 - `src/main.ts` is the editor.

@@ -5,7 +5,6 @@ const MODELS = {
   'face_landmarker.task': 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
   'selfie_multiclass.tflite': 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite',
   'modnet.onnx': 'https://huggingface.co/Xenova/modnet/resolve/main/onnx/model.onnx',
-  'migan.onnx': 'https://huggingface.co/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx',
 };
 const MIN_BYTES = 1_000_000;
 const exists = async p => { try { return (await stat(p)).size > MIN_BYTES; } catch { return false; } };
