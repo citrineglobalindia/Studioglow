@@ -8,6 +8,8 @@ Portrait retouching that runs entirely in the browser. Photos are never uploaded
 - Background: remove, solid colour, blur, replace with an image
 - Looks (presets), copy edits to all photos, batch export as a zip
 
+HEIC photos are decoded in the browser with `heic-to` (libheif, LGPL-3.0), loaded only when a HEIC file is added.
+
 ## Run
 
     npm install

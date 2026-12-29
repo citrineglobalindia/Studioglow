@@ -160,17 +160,32 @@ async function makeThumb(file: File): Promise<string> {
   const c = toCanvas(bmp, 240); bmp.close();
   return new Promise(res => c.toBlob(b => res(URL.createObjectURL(b!)), 'image/jpeg', 0.8));
 }
+const isHeic = (f: File) => /\.(heic|heif)$/i.test(f.name) || /image\/hei[cf]/.test(f.type);
+const isImage = (f: File) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|avif|heic|heif)$/i.test(f.name);
+/** iPhone HEIC photos: Safari opens them natively, other browsers need them decoded first. */
+async function readable(file: File): Promise<File> {
+  if (!isHeic(file)) return file;
+  try { (await createImageBitmap(file)).close(); return file; } catch { /* browser cannot decode HEIC itself */ }
+  const { heicTo } = await import('heic-to');
+  const blob = await heicTo({ blob: file, type: 'image/jpeg', quality: 0.95 });
+  return new File([blob], file.name, { type: 'image/jpeg' });
+}
 async function addFiles(list: FileList | File[]) {
-  const files = [...list].filter(f => f.type.startsWith('image/'));
+  const files = [...list].filter(isImage);
   const skipped = [...list].length - files.length;
   let failed = 0;
-  for (const file of files) {
-    try { photos.push({ id: nextId++, file, name: file.name, thumb: await makeThumb(file), settings: { ...DEFAULTS } }); renderFrames(); }
+  for (const raw of files) {
+    try {
+      if (isHeic(raw)) busy(`Converting ${raw.name}…`);
+      const file = await readable(raw);
+      if (isHeic(raw) && !current) busy(null);
+      photos.push({ id: nextId++, file, name: file.name, thumb: await makeThumb(file), settings: { ...DEFAULTS } }); renderFrames();
+    }
     catch { failed++; }
     if (!current && photos.length) void select(photos[0]);
   }
   setEnabled();
-  if (skipped + failed) statusEl.textContent = `${skipped + failed} file${skipped + failed > 1 ? 's' : ''} could not be opened. Use JPEG, PNG or WebP; RAW files are not supported yet.`;
+  if (skipped + failed) statusEl.textContent = `${skipped + failed} file${skipped + failed > 1 ? 's' : ''} could not be opened. Use JPEG, PNG, WebP or HEIC; RAW files are not supported yet.`;
 }
 function removePhoto(p: Photo) {
   const i = photos.indexOf(p); if (i < 0) return;
