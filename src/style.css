@@ -98,13 +98,16 @@ button, input, select { font: inherit; color: inherit; }
 .row input[type='range']::-moz-range-thumb { width: 13px; height: 13px; border-radius: 50%; background: var(--text); border: 0; }
 .row input[type='range']:disabled { opacity: 0.35; cursor: default; }
 
+.field { display: grid; gap: 6px; }
+.field-label { color: #cfcfcf; }
+.seg button:disabled { opacity: 0.4; cursor: default; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { display: inline-flex; align-items: center; height: 26px; border: 1px solid var(--line); border-radius: 13px; background: none; cursor: pointer; padding: 0 10px; font-size: 13px; }
 .chip:hover { border-color: var(--muted); }
 .chip .del { margin-left: 6px; color: var(--muted); }
 .inline { display: flex; gap: 6px; }
 .inline input[type='text'] { flex: 1; min-width: 0; height: 26px; padding: 0 8px; background: #222; border: 1px solid var(--line); border-radius: 4px; }
-.seg { display: grid; grid-template-columns: repeat(5, 1fr); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
 .seg button { height: 28px; background: none; border: 0; border-right: 1px solid var(--line); cursor: pointer; font-size: 13px; padding: 0; }
 .seg button:last-child { border-right: 0; }
 .seg button[aria-pressed='true'] { background: var(--safelight); color: var(--safelight-ink); font-weight: 600; }

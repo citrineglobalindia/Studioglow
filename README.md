@@ -2,7 +2,7 @@
 
 Portrait retouching that runs entirely in the browser. Photos are never uploaded.
 
-- Skin: AI blemish healing (detect, then inpaint), even skin tone, smoothing that keeps texture, dark circles, teeth, eyes
+- Skin: Remove face marks at three levels (Normal, Medium, Deep) with beard, hairline, ears, lips and nose shape protected; even skin tone, smoothing that keeps texture, dark circles, teeth, eyes
 - Face shape: slim, jawline, chin, nose, eye size, lips, smile
 - Colour: exposure, contrast, highlights, shadows, warmth, tint, saturation, vibrance, sharpen
 - Background: remove, solid colour, blur, replace with an image
@@ -20,7 +20,7 @@ HEIC photos are decoded in the browser with `heic-to` (libheif, LGPL-3.0), loade
 ## How it works
 
 - `src/ai/analyze.ts` finds faces (MediaPipe Face Landmarker), skin (MediaPipe selfie multiclass segmenter) and the background matte (MODNet through ONNX Runtime Web). All three models are Apache-2.0.
-- `src/ai/heal.ts` heals blemishes: per-face anomaly detection with hysteresis and shape filtering, then MI-GAN inpainting (MIT) on a 512px face crop, run twice. The result is stored as a delta image the renderer adds at any strength.
+- `src/ai/heal.ts` removes face marks: per-face anomaly detection (hysteresis, shape filter), a protection map (hair and beard by texture and darkness, hair segmentation, shape edges, lips), an island test (a mark must sit inside even, open skin), then MI-GAN inpainting (MIT) on a 512px face crop. Faces with landmarks use the exact outline; faces without (profiles, sunglasses) are found from the skin map and treated more cautiously. Set `window.__HEAL_DEBUG = []` before loading a photo to collect the masks for inspection.
 - `src/ai/masks.ts` turns landmarks into region masks and liquify warps.
 - `src/engine/renderer.ts` is the WebGL2 pipeline: warp, frequency separation, skin retouch, colour, background.
 - `src/main.ts` is the editor.

@@ -289,7 +289,7 @@ export class Renderer {
 
     // 1. face shape
     let A = src.tex;
-    const healAmt = this.heal ? Math.min(1, v('blemish') * 1.5) : 0;
+    const healAmt = this.heal && s.marks !== 'off' ? 1 : 0;
     if (warps.n > 0 || healAmt > 0) {
       const t = this.target('A', W, H);
       this.pass('warp', t, { u_tex: src.tex, u_heal: this.heal?.tex ?? this.black }, u => { this.warpUniforms(u, warps, aspect); gl.uniform1f(u.u_healAmt ?? null, healAmt); });
@@ -297,7 +297,7 @@ export class Renderer {
     }
     // 2. frequency layers
     const S = this.blur('S', A, W, H, Math.max(1.2, fs * 0.0045), false).tex;
-    const needSkin = !!this.mask && (s.smooth > 0 || s.blemish > 0 || s.darkCircles > 0 || s.evenTone > 0);
+    const needSkin = !!this.mask && (s.smooth > 0 || s.darkCircles > 0 || s.evenTone > 0);
     let B = this.black, L = this.black, L3 = this.black;
     if (needSkin) {
       B = this.blur('B', A, W, H, fs * 0.02, true, 0.075).tex;
@@ -315,7 +315,7 @@ export class Renderer {
       this.warpUniforms(u, warps, aspect);
       gl.uniform1f(u.u_hasSkin ?? null, needSkin ? 1 : 0); gl.uniform1f(u.u_hasMask ?? null, this.mask ? 1 : 0);
       gl.uniform1f(u.u_smooth ?? null, v('smooth')); gl.uniform1f(u.u_tex ?? null, v('texture'));
-      gl.uniform1f(u.u_blem ?? null, this.heal ? 0 : v('blemish')); gl.uniform1f(u.u_dc ?? null, v('darkCircles'));
+      gl.uniform1f(u.u_blem ?? null, 0); gl.uniform1f(u.u_dc ?? null, v('darkCircles'));
       gl.uniform1f(u.u_teeth ?? null, v('teeth')); gl.uniform1f(u.u_eyes ?? null, v('eyes')); gl.uniform1f(u.u_sharp ?? null, v('sharpen'));
       gl.uniform1f(u.u_expo ?? null, Math.pow(2, v('exposure') * 1.5)); gl.uniform1f(u.u_contrast ?? null, v('contrast'));
       gl.uniform1f(u.u_high ?? null, v('highlights')); gl.uniform1f(u.u_shad ?? null, v('shadows'));

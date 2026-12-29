@@ -3,8 +3,8 @@ import { Zip, ZipPassThrough } from 'fflate';
 import { Renderer } from './engine/renderer';
 import { analyze, computeMatte, type Analysis } from './ai/analyze';
 import { buildRegionMask, buildWarps, faceScale, maskToBytes } from './ai/masks';
-import { computeHeal } from './ai/heal';
-import { DEFAULTS, GROUPS, BUILTIN_PRESETS, loadUserPresets, saveUserPresets, applyPreset, isEdited, type Settings, type Preset, type BgMode } from './settings';
+import { computeHeal, type MarkLevel } from './ai/heal';
+import { DEFAULTS, GROUPS, BUILTIN_PRESETS, loadUserPresets, saveUserPresets, applyPreset, isEdited, type Settings, type Preset, type BgMode, type Marks } from './settings';
 
 const PREVIEW_EDGE = 2000;   // long edge of the working preview
 const EXPORT_EDGE = 6000;    // long edge cap for exports
@@ -92,7 +92,8 @@ function describe() {
   if (!current) { statusEl.textContent = ''; return; }
   const a = current.analysis, n = a?.faces.length ?? 0;
   const size = current.w ? `${current.w} × ${current.h}` : '';
-  const healed = a?.heal && current.settings.blemish > 0 ? `${a.heal.spots} blemish${a.heal.spots === 1 ? '' : 'es'} healed` : '';
+  const h = a?.heals[current.settings.marks];
+  const healed = h ? `${h.spots} mark${h.spots === 1 ? '' : 's'} removed` : '';
   statusEl.textContent = [current.name, size, a ? (n === 0 ? 'no face found' : n === 1 ? '1 face' : `${n} faces`) : '', healed].filter(Boolean).join(', ');
 }
 
@@ -109,18 +110,21 @@ async function ensureMatte(seq: number) {
   if (p.analysis.matte && current === p) renderer.setMatte(maskToBytes(p.analysis.matte));
 }
 
-/** Runs blemish healing for the current photo the first time the blemish slider is used on it. */
+/** Runs face mark removal for the current photo at the chosen level; each level is computed once per photo. */
 async function ensureHeal(seq: number) {
-  const p = current; if (!p || !p.analysis || !preview || !renderer || !region || p.settings.blemish <= 0 || healing) return;
-  if (p.analysis.heal === undefined) {
-    healing = true; busy('Healing blemishes…');
-    try { await new Promise(r => setTimeout(r, 30)); p.analysis.heal = await computeHeal(preview, p.analysis, region); }
-    catch (e) { console.warn('healing failed, using tonal fallback', e); p.analysis.heal = null; }
+  const p = current; if (!p || !p.analysis || !preview || !renderer || !region || healing) return;
+  const level = p.settings.marks;
+  if (level === 'off') { renderer.setHeal(null); return; }
+  if (p.analysis.heals[level] === undefined) {
+    healing = true; busy('Removing face marks…');
+    try { await new Promise(r => setTimeout(r, 30)); p.analysis.heals[level] = await computeHeal(preview, p.analysis, region, level as MarkLevel); }
+    catch (e) { console.warn('mark removal failed', e); p.analysis.heals[level] = null; }
     finally { healing = false; }
     if (seq !== selectSeq) return;
-    busy(null); describe();
+    busy(null);
+    if (current === p && p.settings.marks !== level) { void ensureHeal(seq); return; } // level changed while working
   }
-  if (current === p) { renderer.setHeal(p.analysis.heal ?? null); schedule(); }
+  if (current === p) { renderer.setHeal(p.analysis.heals[level] ?? null); describe(); schedule(); }
 }
 
 async function select(p: Photo) {
@@ -288,6 +292,18 @@ function buildPanel() {
   // slider groups
   for (const g of GROUPS) {
     const kids: Node[] = g.sliders.map(s => slider(s.key, s.label, s.min, s.max));
+    if (g.id === 'skin') {
+      const levels: [Marks, string][] = [['off', 'Off'], ['normal', 'Normal'], ['medium', 'Medium'], ['deep', 'Deep']];
+      const segM = el('div', { className: 'seg' }); segM.setAttribute('role', 'group'); segM.setAttribute('aria-label', 'Remove face marks');
+      for (const [m, label] of levels) {
+        const b = el('button', { textContent: label });
+        b.onclick = () => { if (!current) return; current.settings.marks = m; syncControls(); changed(); };
+        controls.push(() => { b.setAttribute('aria-pressed', String((current?.settings.marks ?? 'off') === m)); b.disabled = !current; });
+        segM.append(b);
+      }
+      kids.unshift(el('div', { className: 'field' }, el('span', { className: 'field-label', textContent: 'Remove face marks' }), segM,
+        el('p', { className: 'note', textContent: 'Removes spots, pimples and dark marks from open skin only. Beard, hairline, ears, lips and the shape of the nose are left untouched.' })));
+    }
     if (g.id === 'face') {
       const note = el('p', { className: 'note' });
       controls.push(() => { const none = !!current?.analysis && current.analysis.faces.length === 0; note.hidden = !none; note.textContent = none ? 'No face was found in this photo, so face shape, teeth, eyes and dark circles have no effect here.' : ''; });
@@ -348,10 +364,10 @@ async function renderFull(p: Photo): Promise<{ blob: Blob; name: string }> {
   const a = p.analysis, s = p.settings;
   if (s.bgMode !== 'none' && !a.matte) { try { a.matte = await computeMatte(getSmall()); } catch { a.matte = a.person; } }
   const reg = buildRegionMask(a, aspect);
-  if (s.blemish > 0 && a.heal === undefined) { try { a.heal = await computeHeal(getSmall(), a, reg); } catch { a.heal = null; } }
+  if (s.marks !== 'off' && a.heals[s.marks] === undefined) { try { a.heals[s.marks] = await computeHeal(getSmall(), a, reg, s.marks); } catch { a.heals[s.marks] = null; } }
   exportR.setImage(full, full.width, full.height);
   exportR.setMask(reg);
-  exportR.setHeal(s.blemish > 0 ? a.heal ?? null : null);
+  exportR.setHeal(s.marks !== 'off' ? a.heals[s.marks] ?? null : null);
   exportR.setMatte(s.bgMode !== 'none' && a.matte ? maskToBytes(a.matte) : null);
   exportR.setBackgroundImage(bgImage, bgImage?.width, bgImage?.height);
   exportR.render({ settings: s, warps: buildWarps(a.faces, s, aspect), faceFrac: faceScale(a.faces) });
