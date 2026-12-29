@@ -1,5 +1,5 @@
 import * as ort from 'onnxruntime-web/wasm';
-import { ortSession, type Analysis, type Pt } from './analyze';
+import { ortSession, type Analysis } from './analyze';
 
 /**
  * Blemish healing in two steps, the way current retouching research frames it:
@@ -66,7 +66,7 @@ function mad(d: Float32Array, skin: Uint8Array): number {
  * Hysteresis threshold plus shape filter. A region is kept when it contains a strong pixel (> hi),
  * is no longer than maxLen, and is not a long thin line.
  */
-function blobs(d: Float32Array, skin: Uint8Array, hi: number, lo: number, maxLen: number, out: Uint8Array): number {
+function blobs(d: Float32Array, skin: Uint8Array, hi: number, lo: number, maxLen: number, out: Uint8Array, density?: Float32Array): number {
   const seen = new Uint8Array(N * N), stack = new Int32Array(N * N), comp = new Int32Array(N * N);
   let kept = 0;
   for (let start = 0; start < N * N; start++) {
@@ -86,6 +86,7 @@ function blobs(d: Float32Array, skin: Uint8Array, hi: number, lo: number, maxLen
     }
     const L = Math.max(x1 - x0, y1 - y0) + 1, S = Math.min(x1 - x0, y1 - y0) + 1;
     if (!strong || n < 4 || L > maxLen || (L > 0.45 * maxLen && L > 3 * S)) continue;
+    if (density) { let dsum = 0; for (let k = 0; k < n; k++) dsum += density[comp[k]]; if (dsum / n > 0.2) continue; }
     for (let k = 0; k < n; k++) out[comp[k]] = 1;
     kept++;
   }
@@ -93,16 +94,53 @@ function blobs(d: Float32Array, skin: Uint8Array, hi: number, lo: number, maxLen
 }
 
 interface Rect { x: number; y: number; w: number; h: number; }
-function faceRect(f: Pt[], W: number, H: number): Rect {
-  let x0 = 1, x1 = 0, y0 = 1, y1 = 0;
-  for (const p of f) { if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }
-  const cx = (x0 + x1) / 2 * W, cy = (y0 + y1) / 2 * H, side = Math.max((x1 - x0) * W, (y1 - y0) * H) * 1.35;
-  const rx = Math.max(0, Math.round(cx - side / 2)), ry = Math.max(0, Math.round(cy - side / 2));
-  return { x: rx, y: ry, w: Math.min(W, Math.round(cx + side / 2)) - rx, h: Math.min(H, Math.round(cy + side / 2)) - ry };
+interface FaceRegion { rect: Rect; fw: number; } // fw: approximate face width in preview pixels
+
+function square(cx: number, cy: number, side: number, W: number, H: number): Rect {
+  const x = Math.max(0, Math.round(cx - side / 2)), y = Math.max(0, Math.round(cy - side / 2));
+  return { x, y, w: Math.min(W, Math.round(cx + side / 2)) - x, h: Math.min(H, Math.round(cy + side / 2)) - y };
+}
+/**
+ * Where the faces are. Uses the segmenter's face-skin blobs, which also cover profiles and faces
+ * behind sunglasses that the landmark model does not return; falls back to landmarks.
+ */
+function faceRegions(a: Analysis, W: number, H: number): FaceRegion[] {
+  const out: (FaceRegion & { area: number })[] = [];
+  const m = a.faceSkin;
+  if (m) {
+    const seen = new Uint8Array(m.w * m.h), stack = new Int32Array(m.w * m.h);
+    for (let s0 = 0; s0 < seen.length; s0++) {
+      if (seen[s0] || m.data[s0] <= 0.5) continue;
+      let sp = 0, n = 0, x0 = m.w, x1 = 0, y0 = m.h, y1 = 0;
+      stack[sp++] = s0; seen[s0] = 1;
+      while (sp) {
+        const i = stack[--sp]; n++;
+        const x = i % m.w, y = (i / m.w) | 0;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (const j of [i - 1, i + 1, i - m.w, i + m.w]) {
+          if (j < 0 || j >= seen.length || seen[j] || m.data[j] <= 0.5) continue;
+          if ((j === i - 1 && x === 0) || (j === i + 1 && x === m.w - 1)) continue;
+          seen[j] = 1; stack[sp++] = j;
+        }
+      }
+      if (n < 30) continue;
+      const kx = W / m.w, ky = H / m.h;
+      const side = Math.max((x1 - x0 + 1) * kx, (y1 - y0 + 1) * ky) * 1.5;
+      out.push({ rect: square((x0 + x1 + 1) / 2 * kx, (y0 + y1 + 1) / 2 * ky, side, W, H), fw: 1.15 * Math.sqrt(n * kx * ky), area: n });
+    }
+    out.sort((p, q) => q.area - p.area);
+  }
+  if (!out.length) for (const f of a.faces) {
+    let x0 = 1, x1 = 0, y0 = 1, y1 = 0;
+    for (const p of f) { if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }
+    out.push({ rect: square((x0 + x1) / 2 * W, (y0 + y1) / 2 * H, Math.max((x1 - x0) * W, (y1 - y0) * H) * 1.35, W, H), fw: Math.hypot((f[454].x - f[234].x) * W, (f[454].y - f[234].y) * H), area: 0 });
+  }
+  return out.slice(0, 8);
 }
 
 export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, region: { data: Uint8Array; w: number; h: number }): Promise<Heal | null> {
-  if (!a.faces.length) return null;
+  const regions = faceRegions(a, preview.width, preview.height);
+  if (!regions.length) return null;
   session ??= ortSession('/models/migan.onnx');
   const sess = await session;
   const W = preview.width, H = preview.height;
@@ -112,12 +150,12 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
   const ctx = c.getContext('2d', { willReadFrequently: true })!; ctx.imageSmoothingQuality = 'high';
   let spots = 0;
 
-  for (const f of a.faces.slice(0, 6)) {
-    const r = faceRect(f, W, H);
+  for (const face of regions) {
+    const r = face.rect;
     if (r.w < 48 || r.h < 48) continue;
     ctx.drawImage(preview, r.x, r.y, r.w, r.h, 0, 0, N, N);
     const px = ctx.getImageData(0, 0, N, N).data;
-    const fw = Math.hypot((f[454].x - f[234].x) * W * N / r.w, (f[454].y - f[234].y) * H * N / r.h);
+    const fw = face.fw * N / ((r.w + r.h) / 2); // face width in crop pixels
 
     // skin inside this crop, pulled in slightly from its edges
     const skinF = new Float32Array(N * N);
@@ -139,20 +177,25 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
       const rg = new Float32Array(N * N), lum = new Float32Array(N * N);
       for (let i = 0; i < N * N; i++) {
         const R = cur[i] / 255, G = cur[N * N + i] / 255, B = cur[2 * N * N + i] / 255;
-        rg[i] = R - G; lum[i] = 0.2126 * R + 0.7152 * G + 0.0722 * B;
+        lum[i] = 0.2126 * R + 0.7152 * G + 0.0722 * B; rg[i] = (R - G) / (lum[i] + 0.1);
       }
       const rgA = skinBlur(rg, skinF, fw * 0.006), rgB = skinBlur(rg, skinF, fw * 0.07);
       const rgC = skinBlur(rg, skinF, fw * 0.003), rgD = skinBlur(rg, skinF, fw * 0.03);
       const lA = skinBlur(lum, skinF, fw * 0.006), lD = skinBlur(lum, skinF, fw * 0.03);
       const dr = new Float32Array(N * N), dl = new Float32Array(N * N);
-      for (let i = 0; i < dr.length; i++) { dr[i] = Math.max(rgA[i] - rgB[i], rgC[i] - rgD[i]); dl[i] = lD[i] - lA[i]; }
+      for (let i = 0; i < dr.length; i++) { dr[i] = Math.max(rgA[i] - rgB[i], rgC[i] - rgD[i]); dl[i] = (lD[i] - lA[i]) / Math.max(lD[i], 0.12); }
+      // how crowded the dark pixels are nearby: beard, stubble and hairline are texture, not blemishes
+      const darkLo = (kk: number) => Math.max(0.05, 2.2 * kk / 1.8 * ml);
 
       const mr = mad(dr, skin), ml = mad(dl, skin);
       let hole = new Uint8Array(N * N), found = 0, k = 1.8;
       for (let attempt = 0; attempt < 3; attempt++, k *= 1.4) {
         const spot = new Uint8Array(N * N);
-        found = blobs(dr, skin, Math.max(0.02, k * mr), Math.max(0.012, 0.55 * k * mr), fw * 0.11, spot)
-              + blobs(dl, skin, Math.max(0.05, 3.5 * k / 1.8 * ml), Math.max(0.035, 2.4 * k / 1.8 * ml), fw * 0.05, spot);
+        const lo = darkLo(k), crowd = new Float32Array(N * N);
+        for (let i = 0; i < crowd.length; i++) crowd[i] = skin[i] && dl[i] > lo ? 1 : 0;
+        const density = box(crowd, N, N, Math.max(3, Math.round(fw * 0.05)));
+        found = blobs(dr, skin, Math.max(0.022, k * mr), Math.max(0.013, 0.55 * k * mr), fw * 0.11, spot)
+              + blobs(dl, skin, Math.max(0.075, 3.2 * k / 1.8 * ml), lo, fw * 0.06, spot, density);
         const sf = new Float32Array(N * N); for (let i = 0; i < sf.length; i++) sf[i] = spot[i];
         const grown = box(sf, N, N, Math.max(2, Math.round(fw * 0.009)));
         let area = 0; hole = new Uint8Array(N * N);

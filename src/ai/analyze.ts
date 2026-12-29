@@ -7,6 +7,7 @@ export interface Analysis {
   faces: Pt[][];          // 478 landmarks per face, normalised 0..1
   skin: Mask | null;      // skin confidence (face + body)
   person: Mask | null;    // coarse person confidence, fallback matte
+  faceSkin: Mask | null;  // face skin only; finds faces the landmark model misses (profiles, sunglasses)
   matte: Mask | null;     // fine alpha matte, filled in when a background tool is used
   heal?: { data: Uint8Array; w: number; h: number; spots: number } | null; // blemish healing delta; undefined = not computed yet
 }
@@ -44,7 +45,7 @@ export async function analyze(src: HTMLCanvasElement): Promise<Analysis> {
     for (const f of r.faceLandmarks) if (f.length >= 468) faces.push(f.map(p => ({ x: p.x, y: p.y })));
   } catch (e) { console.warn('face detection failed', e); }
 
-  let skin: Mask | null = null, person: Mask | null = null;
+  let skin: Mask | null = null, person: Mask | null = null, faceSkin: Mask | null = null;
   try {
     const r = segmenter!.segment(src);
     const cm = r.confidenceMasks;
@@ -54,11 +55,11 @@ export async function analyze(src: HTMLCanvasElement): Promise<Analysis> {
       const bg = cm[0].getAsFloat32Array(), body = cm[2].getAsFloat32Array(), face = cm[3].getAsFloat32Array();
       const s = new Float32Array(w * h), p = new Float32Array(w * h);
       for (let i = 0; i < s.length; i++) { s[i] = Math.min(1, body[i] + face[i]); p[i] = 1 - bg[i]; }
-      skin = { data: s, w, h }; person = { data: p, w, h };
+      skin = { data: s, w, h }; person = { data: p, w, h }; faceSkin = { data: Float32Array.from(face), w, h };
     }
     r.close();
   } catch (e) { console.warn('segmentation failed', e); }
-  return { faces, skin, person, matte: null };
+  return { faces, skin, person, faceSkin, matte: null };
 }
 
 /** One place that configures ONNX Runtime Web for every model. */
