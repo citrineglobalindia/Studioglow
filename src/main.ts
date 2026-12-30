@@ -1,9 +1,9 @@
 import './style.css';
 import { Zip, ZipPassThrough } from 'fflate';
 import { Renderer } from './engine/renderer';
-import { analyze, computeMatte, type Analysis } from './ai/analyze';
+import { analyze, computeMatte, classifyFaces, type Analysis, type Group } from './ai/analyze';
 import { buildRegionMask, buildWarps, buildFaceMap, faceScale, maskToBytes } from './ai/masks';
-import { computeHeal, healStroke, undoStroke, combineHeal, newManual, cleanAmount, type MarkLevel, type Manual, type Heal } from './ai/heal';
+import { extraFaces, computeHeal, healStroke, undoStroke, combineHeal, newManual, cleanAmount, type MarkLevel, type Manual, type Heal } from './ai/heal';
 import { DEFAULTS, GROUPS, BUILTIN_PRESETS, PHOTO_KEYS, marksOf, loadUserPresets, saveUserPresets, applyPreset, isEdited, type Settings, type Preset, type BgMode } from './settings';
 
 const PREVIEW_EDGE = 2000;   // long edge of the working preview
@@ -27,7 +27,7 @@ let userPresets = loadUserPresets();
 let nextId = 1, selectSeq = 0, showBefore = false, exporting = false;
 let region: ReturnType<typeof buildRegionMask> | null = null; // region mask of the current photo
 let compare = false, splitPos = 0.5, healing = false;
-let target: number | 'all' = 'all'; // whose settings the panel is editing: everyone, or one person by face number
+let target: number[] | 'all' = 'all'; // whose settings the panel is editing: everyone, or some people by number
 let faceMap: ReturnType<typeof buildFaceMap> | null = null; // which person each part of the current photo belongs to
 let picking = false, brushPx = 26; // hand-picked mark removal: on/off and brush diameter in screen pixels
 
@@ -92,15 +92,17 @@ btnZoom.onclick = () => { if (vt.fit) { const r = view.getBoundingClientRect(); 
 
 // ---------- people ----------
 const eff = (p: Photo, i: number): Settings => ({ ...p.settings, ...(p.per?.[i] ?? {}) });
-/** Each person's settings, in face order; empty when no face was found. */
-const peopleOf = (p: Photo): Settings[] => (p.analysis?.faces ?? []).slice(0, 8).map((_, i) => eff(p, i));
+/** How many people can be retouched separately: faces with landmarks first, then faces found only by their skin. */
+const countOf = (p: Photo) => Math.min(8, (p.analysis?.faces.length ?? 0) + (p.analysis?.extras?.length ?? 0));
+/** Each person's settings, in that order; empty when no face was found. */
+const peopleOf = (p: Photo): Settings[] => Array.from({ length: countOf(p) }, (_, i) => eff(p, i));
 /** The settings the panel shows: everyone's, or the selected person's. */
-const shown = (p: Photo): Settings => target === 'all' ? p.settings : eff(p, target);
+const shown = (p: Photo): Settings => target === 'all' ? p.settings : eff(p, target[0]);
 function setValue<K extends keyof Settings>(p: Photo, key: K, value: Settings[K]) {
   if (target === 'all' || PHOTO_KEYS.includes(key)) {
     p.settings[key] = value;
     if (p.per) for (const o of Object.values(p.per)) delete o[key]; // a change for everyone replaces individual choices
-  } else ((p.per ??= {})[target] ??= {})[key] = value;
+  } else for (const i of target) ((p.per ??= {})[i] ??= {})[key] = value;
   if (key === 'marksAmt') setValue(p, 'marks', marksOf(value as number));
 }
 const renderInput = (p: Photo, aspect: number) => {
@@ -243,8 +245,15 @@ async function select(p: Photo) {
     }
     region = buildRegionMask(p.analysis, preview.width / preview.height);
     renderer.setMask(region);
-    faceMap = p.analysis.faces.length > 1 ? buildFaceMap(p.analysis.faces, preview.width / preview.height) : null;
+    p.analysis.extras ??= extraFaces(p.analysis, preview.width, preview.height);
+    faceMap = countOf(p) > 1 ? buildFaceMap(p.analysis.faces, preview.width / preview.height, p.analysis.extras) : null;
     renderer.setFaceMap(faceMap); drawPeople();
+    if (countOf(p) > 1 && p.analysis.faces.length && !p.analysis.groups) {
+      // optional: guess groups so several people can be selected at once
+      try { p.analysis.groups = await classifyFaces(preview, p.analysis.faces); } catch (e) { console.warn('grouping unavailable', e); p.analysis.groups = []; }
+      if (seq !== selectSeq) return;
+      drawPeople();
+    }
     await ensureHeal(seq);
     if (seq !== selectSeq) return;
     await ensureMatte(seq);
@@ -360,28 +369,38 @@ function toggle(key: 'moles' | 'beardProtect', label: string) {
 }
 function syncControls() { for (const c of controls) c(); }
 
-/** A square crop of the photo around one face (or its middle), drawn from `src` into a small canvas. */
-function cropTo(dst: HTMLCanvasElement, src: HTMLCanvasElement, face: number, spread: number) {
-  const f = current?.analysis?.faces[face], W = src.width, H = src.height;
+/** A square crop of the photo around one person (or its middle), drawn from `src` into a small canvas. */
+function cropTo(dst: HTMLCanvasElement, src: HTMLCanvasElement, person: number, spread: number) {
+  const a = current?.analysis, f = a?.faces[person], x = a?.extras?.[person - (a?.faces.length ?? 0)], W = src.width, H = src.height;
   let cx = W / 2, cy = H / 2, side = Math.min(W, H);
   if (f) { cx = (f[234].x + f[454].x) / 2 * W; cy = (f[10].y + f[152].y) / 2 * H; side = Math.min(side, Math.hypot((f[454].x - f[234].x) * W, (f[454].y - f[234].y) * H) * spread); }
-  const x = Math.max(0, Math.min(W - side, cx - side / 2)), y = Math.max(0, Math.min(H - side, cy - side / 2));
-  const c = dst.getContext('2d')!; c.imageSmoothingQuality = 'high'; c.drawImage(src, x, y, side, side, 0, 0, dst.width, dst.height);
+  else if (x) { cx = x.x * W; cy = x.y * H; side = Math.min(side, x.s * W * spread); }
+  const sx = Math.max(0, Math.min(W - side, cx - side / 2)), sy = Math.max(0, Math.min(H - side, cy - side / 2));
+  const c = dst.getContext('2d')!; c.imageSmoothingQuality = 'high'; c.drawImage(src, sx, sy, side, side, 0, 0, dst.width, dst.height);
 }
 
-/** Who the panel edits: everyone, or one person picked by their face. */
+const GROUP_NAME: Record<Group, string> = { female: 'Female', male: 'Male', child: 'Child', elderlyFemale: 'Elderly female', elderlyMale: 'Elderly male' };
+/** Who the panel edits: everyone, a group, or one person picked by their face. */
 function drawPeople() {
-  const n = Math.min(8, current?.analysis?.faces.length ?? 0);
+  const n = current ? countOf(current) : 0;
   peopleEl.hidden = n < 2;
   if (n < 2) { peopleEl.replaceChildren(); return; }
-  const chip = (t: number | 'all', label: string) => {
-    const b = el('button', { className: 'who' }); b.setAttribute('aria-pressed', String(target === t));
-    if (t !== 'all' && preview) { const c = el('canvas', { width: 44, height: 44 }); cropTo(c, preview, t, 1.5); b.append(c); }
+  const same = (t: number[] | 'all') => target === 'all' || t === 'all' ? target === t : target.join() === t.join();
+  const chip = (t: number[] | 'all', label: string, face?: number) => {
+    const b = el('button', { className: 'who' }); b.setAttribute('aria-pressed', String(same(t)));
+    if (face !== undefined && preview) { const c = el('canvas', { width: 44, height: 44 }); cropTo(c, preview, face, 1.5); b.append(c); }
     b.append(el('span', { textContent: label }));
     b.onclick = () => { target = t; drawPeople(); syncControls(); };
     return b;
   };
-  peopleEl.replaceChildren(chip('all', 'All'), ...Array.from({ length: n }, (_, i) => chip(i, `Person ${i + 1}`)));
+  const groups = current?.analysis?.groups ?? [], kids: Node[] = [chip('all', 'All')];
+  for (const g of Object.keys(GROUP_NAME) as Group[]) {
+    const who = groups.map((x, i) => x === g ? i : -1).filter(i => i >= 0 && i < n);
+    if (who.length && who.length < n) kids.push(chip(who, who.length > 1 ? `${GROUP_NAME[g]} ${who.length}` : GROUP_NAME[g]));
+  }
+  for (let i = 0; i < n; i++) kids.push(chip([i], `Person ${i + 1}`, i));
+  peopleEl.replaceChildren(...kids);
+  peopleEl.title = groups.length ? 'Groups are guessed from appearance and can be wrong. Pick a person to be exact.' : '';
 }
 
 /** Preset tiles, each showing the current photo with that look. */
@@ -393,7 +412,7 @@ function drawLooks() {
     if (ready) {
       const s = applyPreset({ ...current!.settings, bgMode: 'none' }, p), faces = current!.analysis!.faces;
       try {
-        renderer!.render({ settings: s, people: faces.map(() => s), warps: buildWarps(faces, s, preview!.width / preview!.height), faceFrac: faceScale(faces), clean: [cleanAmount(s.marks)] });
+        renderer!.render({ settings: s, people: Array.from({ length: Math.max(1, countOf(current!)) }, () => s), warps: buildWarps(faces, s, preview!.width / preview!.height), faceFrac: faceScale(faces), clean: [cleanAmount(s.marks)] });
         cropTo(pic, canvas, 0, 2.2);
       } catch { /* the tile stays blank */ }
     }
@@ -525,9 +544,10 @@ async function renderFull(p: Photo): Promise<{ blob: Blob; name: string }> {
   const a = p.analysis, s = p.settings;
   if (s.bgMode !== 'none' && !a.matte) { try { a.matte = await computeMatte(getSmall()); } catch { a.matte = a.person; } }
   const reg = buildRegionMask(a, aspect);
+  a.extras ??= extraFaces(a, getSmall().width, getSmall().height);
   const ppl = peopleOf(p), list = ppl.length ? ppl : [s];
   for (const q of list) { const k = healKey(q); if (a.heals[k] === undefined) { try { a.heals[k] = await computeHeal(getSmall(), a, reg, q.marks as MarkLevel | 'off', healOpts(q)); } catch { a.heals[k] = null; } } }
-  const fm = a.faces.length > 1 ? buildFaceMap(a.faces, aspect) : null;
+  const fm = countOf(p) > 1 ? buildFaceMap(a.faces, aspect, a.extras) : null;
   exportR.setImage(full, full.width, full.height);
   exportR.setMask(reg); exportR.setFaceMap(fm);
   exportR.setHeal(combineHeal(mixHeals(a, list.map(healKey), fm), p.manual));

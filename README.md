@@ -54,7 +54,9 @@ The site must be served with `Cross-Origin-Opener-Policy: same-origin` and `Cros
 - Eight wrinkle regions (forehead, eleven lines, eye, nasal, smile, cheek, marionette, perioral), *Nostril clean-up*
   and *Double chin* (lifts what hangs below a fixed jaw line).
 
-Not built: age/gender groups, glasses glare removal, body tools.
+Group chips (Female, Male, Child, Elderly) come from the optional face-lens model (snakajima, CC BY 4.0), loaded only for photos with several people; faces without landmarks get a Person chip too. Makeup: lip colour and blush.
+
+What Evoto has and where StudioShark stands: `docs/EVOTO_REFERENCE.md`.
 
 ## Deploy
 

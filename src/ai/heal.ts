@@ -235,6 +235,11 @@ function square(cx: number, cy: number, side: number, W: number, H: number): Rec
   const x = Math.max(0, Math.round(cx - side / 2)), y = Math.max(0, Math.round(cy - side / 2));
   return { x, y, w: Math.min(W, Math.round(cx + side / 2)) - x, h: Math.min(H, Math.round(cy + side / 2)) - y };
 }
+/** Faces the landmark model missed (profiles, sunglasses), so each can still be picked and retouched on its own. */
+export function extraFaces(a: Analysis, W: number, H: number): { x: number; y: number; s: number }[] {
+  return faceRegions(a, W, H).slice(a.faces.length).map(r => ({ x: (r.rect.x + r.rect.w / 2) / W, y: (r.rect.y + r.rect.h / 2) / H, s: r.fw / W }));
+}
+
 /**
  * Where the faces are. Faces with landmarks use them (exact outline, so ears and neck are excluded).
  * Faces the landmark model misses (profiles, sunglasses) come from the segmenter's face-skin blobs,

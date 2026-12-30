@@ -51,7 +51,7 @@ function drawMask(ctx: Ctx, m: Mask) {
  * Region masks. `data`, RGBA: R skin, G inside of mouth (teeth), B eyes, A under-eye area.
  * `data2`, RGBA: R lips, G forehead, B eye wrinkles (crow's feet), A smile lines.
  * `data3`, RGBA: R eleven lines (between the brows), G nasal wrinkles, B cheeks, A marionette lines.
- * `data4`, RGBA: R around the mouth, G nostrils.
+ * `data4`, RGBA: R around the mouth, G nostrils, B where spectacle lenses sit.
  * Edges are hard here; the renderer feathers them.
  */
 export function buildRegionMask(a: Analysis, aspect: number): { data: Uint8Array; data2: Uint8Array; data3: Uint8Array; data4: Uint8Array; w: number; h: number } {
@@ -60,7 +60,7 @@ export function buildRegionMask(a: Analysis, aspect: number): { data: Uint8Array
   const h = aspect >= 1 ? Math.max(16, Math.round(long / aspect)) : long;
   const skin = layer(w, h), teeth = layer(w, h), eyes = layer(w, h), under = layer(w, h);
   const lips = layer(w, h), brow = layer(w, h), crow = layer(w, h), smile = layer(w, h);
-  const eleven = layer(w, h), nasal = layer(w, h), cheek = layer(w, h), mario = layer(w, h), peri = layer(w, h), nost = layer(w, h), none = layer(w, h);
+  const eleven = layer(w, h), nasal = layer(w, h), cheek = layer(w, h), mario = layer(w, h), peri = layer(w, h), nost = layer(w, h), lens = layer(w, h), none = layer(w, h);
 
   if (a.skin) drawMask(skin, a.skin);
   else for (const f of a.faces) poly(skin, pick(f, OVAL), '#fff');
@@ -106,13 +106,14 @@ export function buildRegionMask(a: Analysis, aspect: number): { data: Uint8Array
     // around the mouth, lips left out
     poly(peri, pick(f, LIPS_OUT), '#fff', ew * 0.4); poly(peri, pick(f, LIPS_OUT), '#000', ew * 0.03);
     line(nost, pick(f, NOSE_BASE), '#fff', ew * 0.3);
+    for (const [o, i] of [[33, 133], [263, 362]]) blob(lens, mix(f[o], f[i], 0.5), ew * 1.15, ew * 0.9);
   }
   const pack = (layers: Ctx[]) => {
     const out = new Uint8Array(w * h * 4), ch = layers.map(c => c.getImageData(0, 0, w, h).data);
     for (let i = 0; i < w * h; i++) for (let k = 0; k < 4; k++) out[i * 4 + k] = ch[k][i * 4];
     return out;
   };
-  return { data: pack([skin, teeth, eyes, under]), data2: pack([lips, brow, crow, smile]), data3: pack([eleven, nasal, cheek, mario]), data4: pack([peri, nost, none, none]), w, h };
+  return { data: pack([skin, teeth, eyes, under]), data2: pack([lips, brow, crow, smile]), data3: pack([eleven, nasal, cheek, mario]), data4: pack([peri, nost, lens, none]), w, h };
 }
 
 export function maskToBytes(m: Mask): { data: Uint8Array; w: number; h: number } {
@@ -186,11 +187,14 @@ export function faceScale(faces: Pt[][]): number {
   return ws[Math.floor(ws.length / 2)];
 }
 
-/** Which person each part of the photo belongs to: the nearest face, measured in face widths. Red channel = face index. */
-export function buildFaceMap(faces: Pt[][], aspect: number): { data: Uint8Array; w: number; h: number } {
+/** A face the landmark model missed: its middle (0..1 of the photo) and width as a fraction of the photo's width. */
+export interface Extra { x: number; y: number; s: number; }
+/** Which person each part of the photo belongs to: the nearest face, measured in face widths. Red channel = person index. */
+export function buildFaceMap(faces: Pt[][], aspect: number, extras: Extra[] = []): { data: Uint8Array; w: number; h: number } {
   const long = 256, w = aspect >= 1 ? long : Math.max(8, Math.round(long * aspect)), h = aspect >= 1 ? Math.max(8, Math.round(long / aspect)) : long;
   const data = new Uint8Array(w * h * 4);
-  const c = faces.slice(0, 8).map(f => ({ x: (f[234].x + f[454].x + f[10].x + f[152].x) / 4 * aspect, y: (f[234].y + f[454].y + f[10].y + f[152].y) / 4, s: Math.max(1e-3, Math.hypot((f[454].x - f[234].x) * aspect, f[454].y - f[234].y)) }));
+  const c = [...faces.map(f => ({ x: (f[234].x + f[454].x + f[10].x + f[152].x) / 4 * aspect, y: (f[234].y + f[454].y + f[10].y + f[152].y) / 4, s: Math.max(1e-3, Math.hypot((f[454].x - f[234].x) * aspect, f[454].y - f[234].y)) })),
+    ...extras.map(e => ({ x: e.x * aspect, y: e.y, s: Math.max(1e-3, e.s * aspect) }))].slice(0, 8);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     let best = 0, bd = Infinity; const px = (x + 0.5) / w * aspect, py = (y + 0.5) / h;
     for (let i = 0; i < c.length; i++) { const d = Math.hypot(px - c[i].x, py - c[i].y) / c[i].s; if (d < bd) { bd = d; best = i; } }

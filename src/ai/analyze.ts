@@ -5,6 +5,8 @@ export interface Pt { x: number; y: number; }
 export interface Mask { data: Float32Array; w: number; h: number; }
 export interface Analysis {
   faces: Pt[][];          // 478 landmarks per face, normalised 0..1
+  extras?: { x: number; y: number; s: number }[]; // faces without landmarks: middle and width, 0..1 of the photo
+  groups?: Group[];       // a guess at each landmark face's group, for selecting several people at once
   skin: Mask | null;      // skin confidence (face + body)
   person: Mask | null;    // coarse person confidence, fallback matte
   faceSkin: Mask | null;  // face skin only; finds faces the landmark model misses (profiles, sunglasses)
@@ -72,6 +74,34 @@ export function ortSession(url: string): Promise<ort.InferenceSession> {
 }
 
 /** Portrait matting (MODNet). Slower than analyze(), so it only runs when a background tool needs it. */
+export type Group = 'female' | 'male' | 'child' | 'elderlyFemale' | 'elderlyMale';
+let lens: ort.InferenceSession | null = null;
+/**
+ * Guesses a group for each face from its appearance, so the panel can select "all the women" in one click.
+ * Model: face-lens by snakajima (CC BY 4.0). The guesses are often wrong; they only pre-select people.
+ */
+export async function classifyFaces(src: HTMLCanvasElement, faces: Pt[][]): Promise<Group[]> {
+  lens ??= await ortSession('/models/face_lens.onnx');
+  const N = 256, c = document.createElement('canvas'); c.width = c.height = N;
+  const ctx = c.getContext('2d', { willReadFrequently: true })!; ctx.imageSmoothingQuality = 'high';
+  const mean = [0.485, 0.456, 0.406], std = [0.229, 0.224, 0.225], out: Group[] = [];
+  for (const f of faces) {
+    let x0 = 1, x1 = 0, y0 = 1, y1 = 0;
+    for (const p of f) { if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }
+    const side = Math.max((x1 - x0) * src.width, (y1 - y0) * src.height) * 1.7;
+    const cx = (x0 + x1) / 2 * src.width, cy = (y0 + y1) / 2 * src.height - 0.12 * side;
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, N, N); ctx.drawImage(src, cx - side / 2, cy - side / 2, side, side, 0, 0, N, N);
+    const px = ctx.getImageData(0, 0, N, N).data, t = new Float32Array(3 * N * N);
+    for (let i = 0; i < N * N; i++) for (let k = 0; k < 3; k++) t[k * N * N + i] = (px[i * 4 + k] / 255 - mean[k]) / std[k];
+    const r = await lens.run({ input: new ort.Tensor('float32', t, [1, 3, N, N]) });
+    const g = r.gender.data as Float32Array, a = Array.from(r.age.data as Float32Array);
+    const e = a.map(v => Math.exp(v - Math.max(...a))), sum = e.reduce((p, q) => p + q, 0), pr = e.map(v => v / sum); // 0-9, 10-19, … 60+
+    const female = g[0] > g[1];
+    out.push(pr[0] > 0.5 ? 'child' : pr[6] + pr[5] * 0.5 > 0.5 ? (female ? 'elderlyFemale' : 'elderlyMale') : female ? 'female' : 'male');
+  }
+  return out;
+}
+
 export async function computeMatte(src: HTMLCanvasElement): Promise<Mask> {
   matting ??= await ortSession('/models/modnet.onnx');
   // model wants the short side near 512 and both sides divisible by 32
