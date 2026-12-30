@@ -3,7 +3,7 @@ import { Zip, ZipPassThrough } from 'fflate';
 import { Renderer } from './engine/renderer';
 import { analyze, computeMatte, type Analysis } from './ai/analyze';
 import { buildRegionMask, buildWarps, faceScale, maskToBytes } from './ai/masks';
-import { computeHeal, healStroke, undoStroke, combineHeal, newManual, type MarkLevel, type Manual } from './ai/heal';
+import { computeHeal, healStroke, undoStroke, combineHeal, newManual, cleanAmount, type MarkLevel, type Manual } from './ai/heal';
 import { DEFAULTS, GROUPS, BUILTIN_PRESETS, loadUserPresets, saveUserPresets, applyPreset, isEdited, type Settings, type Preset, type BgMode, type Marks } from './settings';
 
 const PREVIEW_EDGE = 2000;   // long edge of the working preview
@@ -94,7 +94,7 @@ function schedule() {
     queued = false;
     if (!renderer || !current || !preview) return;
     const faces = current.analysis?.faces ?? [];
-    try { renderer.render({ settings: current.settings, warps: buildWarps(faces, current.settings, preview.width / preview.height), faceFrac: faceScale(faces), before: showBefore, split: compare ? splitPos : undefined }); }
+    try { renderer.render({ settings: current.settings, warps: buildWarps(faces, current.settings, preview.width / preview.height), faceFrac: faceScale(faces), before: showBefore, split: compare ? splitPos : undefined, clean: cleanAmount(current.settings.marks) }); }
     catch (e) { fail('Could not draw the photo', e); }
   });
 }
@@ -364,7 +364,7 @@ function buildPanel() {
         undoBtn.disabled = clearBtn.disabled = !n; sizeRow.hidden = pickNote.hidden = !picking;
       });
       kids.unshift(el('div', { className: 'field' }, el('span', { className: 'field-label', textContent: 'Remove face marks' }), segM,
-        el('p', { className: 'note', textContent: 'Removes spots, pimples and dark marks from open skin only. Beard, hairline, ears, lips and the shape of the nose are left untouched.' }),
+        el('p', { className: 'note', textContent: 'Normal clears obvious spots, Medium adds fainter ones, Deep clears every dot it can find and evens what is left. Beard, hairline, ears, lips, a bindi and the shape of the nose are left untouched.' }),
         el('div', { className: 'actions' }, pickBtn, undoBtn, clearBtn), sizeRow, pickNote));
     }
     if (g.id === 'face') {
@@ -433,7 +433,7 @@ async function renderFull(p: Photo): Promise<{ blob: Blob; name: string }> {
   exportR.setHeal(combineHeal(s.marks !== 'off' ? a.heals[s.marks] : null, p.manual));
   exportR.setMatte(s.bgMode !== 'none' && a.matte ? maskToBytes(a.matte) : null);
   exportR.setBackgroundImage(bgImage, bgImage?.width, bgImage?.height);
-  exportR.render({ settings: s, warps: buildWarps(a.faces, s, aspect), faceFrac: faceScale(a.faces) });
+  exportR.render({ settings: s, warps: buildWarps(a.faces, s, aspect), faceFrac: faceScale(a.faces), clean: cleanAmount(s.marks) });
   const png = s.bgMode === 'remove' && !!a.matte;
   const blob = await new Promise<Blob>((res, rej) => exportR!.canvas.toBlob(b => b ? res(b) : rej(new Error('the browser could not encode the image')), png ? 'image/png' : 'image/jpeg', 0.93));
   return { blob, name: p.name.replace(/\.[^.]+$/, '') + '-retouched.' + (png ? 'png' : 'jpg') };

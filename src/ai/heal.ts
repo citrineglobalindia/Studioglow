@@ -19,13 +19,16 @@ import type { Analysis, Mask, Pt } from './analyze';
 export interface Heal { data: Uint8Array; w: number; h: number; spots: number; }
 export type MarkLevel = 'normal' | 'medium' | 'deep';
 
-interface Level { ringTol: number; k: number; redMax: number; darkMax: number; darkCeil: number; passes: number; grow: number; areaCap: number; }
+interface Level { ringTol: number; k: number; redMax: number; darkMax: number; darkCeil: number; passes: number; grow: number; areaCap: number; crowd: number; bright: boolean; clean: number; }
 const LEVELS: Record<MarkLevel, Level> = {
-  // k: sensitivity (lower finds fainter marks); redMax/darkMax: largest mark, as a fraction of face width
-  normal: { ringTol: 0.10, k: 2.4, redMax: 0.07, darkMax: 0.035, darkCeil: 0.45, passes: 1, grow: 0.008, areaCap: 0.16 },
-  medium: { ringTol: 0.12, k: 1.8, redMax: 0.11, darkMax: 0.06, darkCeil: 0.52, passes: 2, grow: 0.009, areaCap: 0.22 },
-  deep: { ringTol: 0.14, k: 1.35, redMax: 0.16, darkMax: 0.10, darkCeil: 0.62, passes: 3, grow: 0.011, areaCap: 0.3 },
+  // k: sensitivity (lower finds fainter marks); redMax/darkMax: largest mark, as a fraction of face width;
+  // crowd: how dense dark dots may be before they count as texture; clean: strength of the residual clean-up pass
+  normal: { ringTol: 0.11, k: 2.2, redMax: 0.07, darkMax: 0.035, darkCeil: 0.45, passes: 1, grow: 0.008, areaCap: 0.18, crowd: 0.18, bright: false, clean: 0.2 },
+  medium: { ringTol: 0.14, k: 1.5, redMax: 0.11, darkMax: 0.06, darkCeil: 0.52, passes: 2, grow: 0.009, areaCap: 0.3, crowd: 0.26, bright: true, clean: 0.45 },
+  deep: { ringTol: 0.18, k: 1.0, redMax: 0.16, darkMax: 0.10, darkCeil: 0.62, passes: 3, grow: 0.011, areaCap: 0.48, crowd: 0.38, bright: true, clean: 0.75 },
 };
+/** Strength of the residual clean-up the renderer applies on open skin for a level. */
+export const cleanAmount = (level: string): number => LEVELS[level as MarkLevel]?.clean ?? 0;
 
 const N = 512, NN = N * N;
 const DARK = 0.8, STRONG = 2.2; // hair test: darker than this fraction of skin brightness, or this many times the texture threshold
@@ -92,7 +95,7 @@ function mad(d: Float32Array, skin: Uint8Array): number {
  * is no longer than maxLen, is not a long thin line, does not exceed `ceil` (holes such as nostrils
  * and ear canals are far darker than any mark), and its surroundings are not protected.
  */
-function blobs(d: Float32Array, skin: Uint8Array, hi: number, lo: number, maxLen: number, out: Uint8Array, near: Float32Array, ring: Float32Array, ringTol: number, minOpen: number, ceil = Infinity, crowd?: Float32Array): number {
+function blobs(d: Float32Array, skin: Uint8Array, hi: number, lo: number, maxLen: number, out: Uint8Array, near: Float32Array, ring: Float32Array, ringTol: number, minOpen: number, ceil = Infinity, crowd?: Float32Array, crowdMax = 0.16): number {
   const seen = new Uint8Array(NN), stack = new Int32Array(NN), comp = new Int32Array(NN);
   let kept = 0;
   for (let start = 0; start < NN; start++) {
@@ -114,7 +117,7 @@ function blobs(d: Float32Array, skin: Uint8Array, hi: number, lo: number, maxLen
     if (peak <= hi || peak > ceil || n < 4 || L > maxLen || (L > 0.45 * maxLen && L > 3 * S)) continue;
     let pn = 0, cr = 0;
     for (let k = 0; k < n; k++) { pn += near[comp[k]]; if (crowd) cr += crowd[comp[k]]; }
-    if (pn / n > 0.02 || cr / n > 0.16) continue; // next to something protected, or part of a crowded texture
+    if (pn / n > 0.02 || cr / n > crowdMax) continue; // next to something protected, or part of a crowded texture
     // island test: a mark sits in the middle of even, open skin. Anything bordering a lip, beard, nostril,
     // ear fold or the edge of the face has an uneven or incomplete surround and is left alone.
     const m = Math.max(3, Math.round(0.5 * L));
@@ -223,7 +226,7 @@ function patchHeal(cur: Float32Array, hole: Uint8Array, allowed: Uint8Array, sTe
 }
 
 interface Rect { x: number; y: number; w: number; h: number; }
-interface FaceRegion { rect: Rect; fw: number; oval?: Pt[]; } // fw: face width in preview pixels
+interface FaceRegion { rect: Rect; fw: number; oval?: Pt[]; mid?: Pt[]; } // mid: between the brows up to mid-forehead // fw: face width in preview pixels
 const OVAL = [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
 
 function square(cx: number, cy: number, side: number, W: number, H: number): Rect {
@@ -243,7 +246,7 @@ function faceRegions(a: Analysis, W: number, H: number): FaceRegion[] {
     for (const p of f) { if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }
     boxes.push([x0, y0, x1, y1]);
     out.push({ rect: square((x0 + x1) / 2 * W, (y0 + y1) / 2 * H, Math.max((x1 - x0) * W, (y1 - y0) * H) * 1.35, W, H),
-      fw: Math.hypot((f[454].x - f[234].x) * W, (f[454].y - f[234].y) * H), oval: OVAL.map(i => f[i]) });
+      fw: Math.hypot((f[454].x - f[234].x) * W, (f[454].y - f[234].y) * H), oval: OVAL.map(i => f[i]), mid: [f[9], f[151]] });
   }
   const m = a.faceSkin;
   if (m) {
@@ -356,7 +359,7 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
   const regions = faceRegions(a, W, H);
   if (!regions.length) return null;
   const heal = new Uint8Array(W * H * 4).fill(128);
-  for (let i = 3; i < heal.length; i += 4) heal[i] = 255;
+  for (let i = 3; i < heal.length; i += 4) heal[i] = 0; // alpha: open skin, where the renderer may clean up what is left
   const c = document.createElement('canvas'); c.width = N; c.height = N;
   const ctx = c.getContext('2d', { willReadFrequently: true })!; ctx.imageSmoothingQuality = 'high';
   const oc = document.createElement('canvas'); oc.width = N; oc.height = N;
@@ -377,6 +380,11 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
       octx.fillStyle = '#000'; octx.fillRect(0, 0, N, N); octx.fillStyle = '#fff'; octx.beginPath();
       face.oval.forEach((p, i) => { const x = (p.x * W - r.x) / r.w * N, y = (p.y * H - r.y) / r.h * N; if (i) octx.lineTo(x, y); else octx.moveTo(x, y); });
       octx.closePath(); octx.fill();
+      if (face.mid) { // a bindi or tilak sits here and is never a blemish
+        octx.strokeStyle = '#000'; octx.lineCap = 'round'; octx.lineWidth = fwFace * 0.1; octx.beginPath();
+        face.mid.forEach((p, i) => { const x = (p.x * W - r.x) / r.w * N, y = (p.y * H - r.y) / r.h * N; if (i) octx.lineTo(x, y); else octx.moveTo(x, y); });
+        octx.stroke();
+      }
       inOval = octx.getImageData(0, 0, N, N).data;
     }
     const faceSkin = new Uint8Array(NN), hairSeg = new Uint8Array(NN);
@@ -394,6 +402,14 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
     }
     const faceProtect = protectMap(lum0, rg0, faceSkin, dilate(hairSeg, fwFace * 0.02), fwFace, !!face.oval);
 
+    { // open-skin map for this face, softened, into the alpha channel
+      const of = new Float32Array(NN); for (let i = 0; i < NN; i++) of[i] = faceSkin[i] && !faceProtect[i] ? 1 : 0;
+      const ob = box(box(of, N, N, 4), N, N, 4);
+      for (let y = 0; y < r.h; y++) { const fy = Math.min(N - 1, ((y + 0.5) / r.h * N) | 0); for (let x = 0; x < r.w; x++) {
+        const fx = Math.min(N - 1, ((x + 0.5) / r.w * N) | 0), o = ((r.y + y) * W + r.x + x) * 4 + 3;
+        heal[o] = Math.max(heal[o], Math.round(Math.min(1, Math.max(0, (ob[fy * N + fx] - 0.5) * 2.4)) * 255));
+      } }
+    }
     // ---- tiles: a large face is worked at full preview resolution so small marks are not lost ----
     const tiles: Rect[] = [];
     if (face.fw <= 420 || Math.min(r.w, r.h) <= N) tiles.push(r);
@@ -446,22 +462,28 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
         const rgA = skinBlur(rg, skinF, fw * 0.006), rgB = skinBlur(rg, skinF, fw * 0.07);
         const rgC = skinBlur(rg, skinF, fw * 0.003), rgD = skinBlur(rg, skinF, fw * 0.03);
         const lA = skinBlur(lum, skinF, fw * 0.006), lD = skinBlur(lum, skinF, fw * 0.03);
-        const dr = new Float32Array(NN), dl = new Float32Array(NN);
-        for (let i = 0; i < NN; i++) { dr[i] = Math.max(rgA[i] - rgB[i], rgC[i] - rgD[i]); dl[i] = (lD[i] - lA[i]) / Math.max(lD[i], 0.12); }
+        const lF = skinBlur(lum, skinF, Math.max(1, fw * 0.0025)), lE = skinBlur(lum, skinF, fw * 0.012); // pin-point dots
+        const dr = new Float32Array(NN), dl = new Float32Array(NN), db = new Float32Array(NN);
+        for (let i = 0; i < NN; i++) {
+          dr[i] = Math.max(rgA[i] - rgB[i], rgC[i] - rgD[i]);
+          dl[i] = Math.max((lD[i] - lA[i]) / Math.max(lD[i], 0.12), (lE[i] - lF[i]) / Math.max(lE[i], 0.12));
+          db[i] = Math.max((lA[i] - lD[i]) / Math.max(lD[i], 0.12), (lF[i] - lE[i]) / Math.max(lE[i], 0.12)); // raised bumps and whiteheads catch the light
+        }
 
         // faces without landmarks have only estimated protection, so they get the stricter island test
-        const tol = face.oval ? lv.ringTol * 1.45 : lv.ringTol, minOpen = face.oval ? 0.5 : 0.65;
+        const tol = face.oval ? lv.ringTol * 1.45 : lv.ringTol * 1.15, minOpen = face.oval ? 0.45 : 0.55;
         // and only small marks are touched there, whatever the level
-        const redMax = face.oval ? lv.redMax : Math.min(lv.redMax, 0.06), darkMax = face.oval ? lv.darkMax : Math.min(lv.darkMax, 0.04);
-        const mr = mad(dr, skin), ml = mad(dl, skin);
+        const redMax = face.oval ? lv.redMax : Math.min(lv.redMax, 0.08), darkMax = face.oval ? lv.darkMax : Math.min(lv.darkMax, 0.06);
+        const mr = mad(dr, skin), ml = mad(dl, skin), mb = mad(db, skin);
         let hole: Uint8Array = new Uint8Array(NN), found = 0, k = lv.k;
         for (let attempt = 0; attempt < 3; attempt++, k *= 1.4) {
-          const spot = new Uint8Array(NN), q = k / 1.8;
-          const lo = Math.max(0.05, 2.2 * q * ml), crowdF = new Float32Array(NN);
+          const spot = new Uint8Array(NN), q = k / 1.8, fl = Math.min(1, q); // absolute floors relax with the level
+          const lo = Math.max(0.05 * fl, 2.2 * q * ml), crowdF = new Float32Array(NN);
           for (let i = 0; i < NN; i++) crowdF[i] = skin[i] && dl[i] > lo ? 1 : 0;
           const crowd = box(crowdF, N, N, Math.max(3, Math.round(fw * 0.05)));
-          found = blobs(dr, skin, Math.max(0.022, k * mr), Math.max(0.013, 0.55 * k * mr), fw * redMax, spot, near, lA, tol, minOpen)
-                + blobs(dl, skin, Math.max(0.075, 3.2 * q * ml), lo, fw * darkMax, spot, near, lA, tol, minOpen, lv.darkCeil, crowd);
+          found = blobs(dr, skin, Math.max(0.022 * fl, k * mr), Math.max(0.013 * fl, 0.55 * k * mr), fw * redMax, spot, near, lA, tol, minOpen)
+                + blobs(dl, skin, Math.max(0.075 * fl, 3.2 * q * ml), lo, fw * darkMax, spot, near, lA, tol, minOpen, lv.darkCeil, crowd, lv.crowd);
+          if (lv.bright) found += blobs(db, skin, Math.max(0.085 * fl, 3.6 * q * mb), Math.max(0.055 * fl, 2.4 * q * mb), fw * Math.min(darkMax, 0.035), spot, near, lA, tol, minOpen);
           hole = dilate(spot, Math.max(2, fw * lv.grow));
           let area = 0;
           for (let i = 0; i < NN; i++) { if (protect[i] || !baseSkin[i]) hole[i] = 0; area += hole[i]; }
@@ -484,7 +506,7 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
     if (debug) debug.push({ rect: r, protect: faceProtect, holes: dbgHoles, skin: faceSkin, n: N });
     spots += faceSpots;
   }
-  return spots ? { data: heal, w: W, h: H, spots } : null;
+  return { data: heal, w: W, h: H, spots };
 }
 
 // ---------- marks the user picks by hand ----------

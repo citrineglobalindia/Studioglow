@@ -47,8 +47,8 @@ const FS_PREMASK = HEAD + WARP + `uniform sampler2D u_tex; uniform sampler2D u_m
 void main(){ vec3 c=texture(u_tex,v_uv).rgb; float m=texture(u_mask,warpUV(v_uv)).r; m=mix(m,1.0-m,u_invert); o=vec4(c*m,m); }`;
 
 const FS_MAIN = HEAD + WARP + `
-uniform sampler2D u_a; uniform sampler2D u_s; uniform sampler2D u_b; uniform sampler2D u_l; uniform sampler2D u_l3; uniform sampler2D u_mask;
-uniform float u_even;
+uniform sampler2D u_a; uniform sampler2D u_s; uniform sampler2D u_b; uniform sampler2D u_l; uniform sampler2D u_l3; uniform sampler2D u_mask; uniform sampler2D u_open;
+uniform float u_even; uniform float u_clean;
 uniform float u_hasSkin; uniform float u_hasMask;
 uniform float u_smooth,u_tex,u_blem,u_dc,u_teeth,u_eyes,u_sharp;
 uniform float u_expo,u_contrast,u_high,u_shad,u_sat,u_vib; uniform vec3 u_wb;
@@ -73,6 +73,10 @@ void main(){
     vec3 B=texture(u_b,v_uv).rgb; vec4 Lr=texture(u_l,v_uv);
     vec3 Ln=Lr.rgb/max(Lr.a,1e-3); float lc=smoothstep(0.3,0.75,Lr.a);
     vec3 base=mix(A,B+fine*u_tex,u_smooth);
+    if(u_clean>0.){ // what the mark removal left behind: flatten the blemish-sized band on open skin, keep pores
+      float op=texture(u_open,warpUV(v_uv)).a*u_clean*lc;
+      base=mix(base,mix(B,Ln,0.4)+fine*max(u_tex,0.85),op);
+    }
     // spots: darker or redder than the surrounding skin tone
     float dl=lum(B)-lum(Ln); float dr=(B.r-B.g)-(Ln.r-Ln.g);
     float spot=clamp(smoothstep(0.012,0.06,-dl)+smoothstep(0.012,0.05,dr),0.,1.)*lc*u_blem;
@@ -116,7 +120,7 @@ interface Target { fbo: WebGLFramebuffer; tex: WebGLTexture; w: number; h: numbe
 interface Prog { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null>; }
 interface Tex { tex: WebGLTexture; w: number; h: number; }
 
-export interface RenderInput { settings: Settings; warps: Warps; faceFrac: number; before?: boolean; /** 0..1: show the original left of this point */ split?: number; }
+export interface RenderInput { settings: Settings; warps: Warps; faceFrac: number; before?: boolean; /** residual clean-up strength on open skin, 0..1 */ clean?: number; /** 0..1: show the original left of this point */ split?: number; }
 
 export class Renderer {
   gl: WebGL2RenderingContext;
@@ -279,7 +283,7 @@ export class Renderer {
     }
   }
 
-  private draw({ settings: s, warps, faceFrac, before }: RenderInput) {
+  private draw({ settings: s, warps, faceFrac, before, clean = 0 }: RenderInput) {
     const gl = this.gl, src = this.src; if (!src) return;
     const W = src.w, H = src.h, aspect = W / H;
     if (before) { this.pass('copy', null, { u_tex: src.tex }); return; }
@@ -297,7 +301,7 @@ export class Renderer {
     }
     // 2. frequency layers
     const S = this.blur('S', A, W, H, Math.max(1.2, fs * 0.0045), false).tex;
-    const needSkin = !!this.mask && (s.smooth > 0 || s.darkCircles > 0 || s.evenTone > 0);
+    const needSkin = !!this.mask && (s.smooth > 0 || s.darkCircles > 0 || s.evenTone > 0 || (clean > 0 && !!this.heal));
     let B = this.black, L = this.black, L3 = this.black;
     if (needSkin) {
       B = this.blur('B', A, W, H, fs * 0.02, true, 0.075).tex;
@@ -310,7 +314,8 @@ export class Renderer {
     const useBg = s.bgMode !== 'none' && !!this.matte && (s.bgMode !== 'image' || !!this.bgImg);
     const C = useBg ? this.target('C', W, H) : null;
     const t = v('temp'), ti = v('tint');
-    this.pass('main', C, { u_a: A, u_s: S, u_b: B, u_l: L, u_l3: L3, u_mask: mask }, u => {
+    this.pass('main', C, { u_a: A, u_s: S, u_b: B, u_l: L, u_l3: L3, u_mask: mask, u_open: this.heal?.tex ?? this.black }, u => {
+      gl.uniform1f(u.u_clean ?? null, this.heal ? clean : 0);
       gl.uniform1f(u.u_even ?? null, v('evenTone'));
       this.warpUniforms(u, warps, aspect);
       gl.uniform1f(u.u_hasSkin ?? null, needSkin ? 1 : 0); gl.uniform1f(u.u_hasMask ?? null, this.mask ? 1 : 0);
