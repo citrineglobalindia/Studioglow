@@ -124,7 +124,7 @@ function schedule() {
 
 function describe() {
   if (!current) { statusEl.textContent = ''; return; }
-  const a = current.analysis, n = a?.faces.length ?? 0;
+  const a = current.analysis, n = a ? Math.max(a.faces.length, countOf(current)) : 0;
   const size = current.w ? `${current.w} × ${current.h}` : '';
   const keys = healKeys(current), h = keys.length > 1 || current.settings.marks === 'off' ? null : a?.heals[keys[0]];
   const picks = current.manual?.undo.length ?? 0;

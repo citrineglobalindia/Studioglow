@@ -18,15 +18,22 @@ Evoto's), **Not built**. "Needs a model" means it cannot be done well with the t
 
 ## Right-rail tabs
 
-| Tab | StudioShark |
-|---|---|
-| AI Color Adjustments | Not built |
-| Color Adjustments | Basic: exposure, contrast, highlights, shadows, warmth, tint, saturation, vibrance, sharpen. Contents of Evoto's tab not yet surveyed. |
-| Masking | Not built |
-| Portrait Retouching | See below |
-| Background Adjustments | Basic: remove, colour, blur, replace with an image. Contents of Evoto's tab not yet surveyed. |
-| Clothes & Accessories Adjustments | Not built (needs a model) |
-| Pets, Crop, and the remaining four tabs | Not built; not yet surveyed |
+Every tab was opened in the app. Tabs marked "top only" are long lists whose lower sections were not read.
+
+| Tab | What Evoto has | StudioShark |
+|---|---|---|
+| AI Color Adjustments | Histogram with camera data; Real-Time Color Adjustments switch; AI Color Tools: Auto Color Corrections, Multi-Image Consistency (Overall Color, Background Color match); AI Style: Color Looks, Color Match, Train Your AI Look, Recommended / My Looks | Not built |
+| Color Adjustments (top only) | Histogram; Profile (Standard …); Filters; Basic: White Balance preset, eyedropper, Temp, Tint; further sections below | Basic: exposure, contrast, highlights, shadows, warmth, tint, saturation, vibrance, sharpen. No histogram, profiles, filters or eyedropper. |
+| Masking | Person / Pets / Background / Custom masks; per-person masks (All, P1, P2); Create Mask, Entire Person, Feather; colour adjustments inside the mask | Not built (per-person selection exists for retouching only) |
+| Portrait Retouching | See below | See below |
+| Background Adjustments (top only) | Solid Backdrop Refinement: Distractions Removal, Clean Backdrop, Unify Lighting, Color Banding Removal; Background Refinement: Grass Fill, Background Enhancement; Backdrop Changer; Sky Replacement; AI Lab: Smart Removal, People Removal, more | Basic: remove, solid colour, blur, replace with an image. The rest is not built (generative models). |
+| Clothes & Accessories Adjustments | Groups (All, Female, Male, Child, Elderly); De-wrinkle Clothing (Amount, Fine, Deep); De-blemish Clothing: Lint Removal, Sweat Stain Removal, Clothing Edge Smoothing, Moiré Removal; AI Lab | Not built (needs a model) |
+| Pet Retouching | Leash Removal, Stray Fur Removal; Eyes: Eye Lightening, Eye Color Enhancement (left / right); Catchlights (General, Indoors, Outdoors) | Not built |
+| Crop & Rotate | Crop ratio, grid; Expand; AI Locate (Subject, Face), Person Auto Alignment (vertical, horizontal eye); Rotate, flip, AI Horizontal Correction, Angle | Not built |
+| Creative Effects | AI Lens Blur, Glow Effect, Post-Crop Vignetting; AI Lab: Old Photo Restoration, Detail Enhance | Basic: background blur only |
+| Tethered Shooting | Wired / wireless camera tethering, import settings | Not built (a browser app cannot tether a camera this way) |
+| Auto Import & Export | Watched folders, presets per folder, automatic export | Not built |
+| Last tab (star icon) | Not read | — |
 
 ## Portrait Retouching
 
@@ -52,7 +59,8 @@ Evoto's), **Not built**. "Needs a model" means it cannot be done well with the t
 | Beard Protection | Done |
 | Forehead, Eleven Lines, Eye, Nasal, Cheek, Marionette, Perioral wrinkles | Done for narrow lines; lines touching the eyebrows are left |
 | Smile Line, left and right | Basic: one slider for both sides |
-| Body Blemishes, Neck Wrinkles, Armpit Touch-up, Stretch Marks, Tattoos | Not built (needs a model) |
+| Neck Wrinkles | Basic: fills narrow lines under the chin; not yet tried on a wrinkled neck |
+| Body Blemishes, Armpit Touch-up, Stretch Marks, Tattoos | Not built (needs a model) |
 
 ### Skin Retouching
 

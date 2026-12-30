@@ -6,7 +6,7 @@ export interface Settings {
   master: number; marksAmt: number; marks: Marks; freckles: number; acne: number; moles: boolean; beardProtect: boolean;
   shine: number; darkCircles: number; eyeBags: number; nostril: number; lipLines: number; doubleChin: number;
   foreheadWrinkles: number; elevenLines: number; crowsFeet: number; nasalWrinkles: number; smileLines: number; cheekWrinkles: number; marionette: number; perioral: number;
-  smooth: number; texture: number; evenTone: number; teeth: number; eyes: number; glare: number; lipColour: number; blush: number;
+  smooth: number; texture: number; evenTone: number; teeth: number; eyes: number; glare: number; lipColour: number; blush: number; neckWrinkles: number;
   slim: number; jaw: number; chin: number; nose: number; eyeSize: number; lips: number; smile: number;
   // whole photo: colour
   exposure: number; contrast: number; highlights: number; shadows: number;
@@ -19,7 +19,7 @@ export const DEFAULTS: Settings = {
   master: 100, marksAmt: 0, marks: 'off', freckles: 100, acne: 100, moles: false, beardProtect: true,
   shine: 0, darkCircles: 0, eyeBags: 0, nostril: 0, lipLines: 0, doubleChin: 0,
   foreheadWrinkles: 0, elevenLines: 0, crowsFeet: 0, nasalWrinkles: 0, smileLines: 0, cheekWrinkles: 0, marionette: 0, perioral: 0,
-  smooth: 0, texture: 70, evenTone: 0, teeth: 0, eyes: 0, glare: 0, lipColour: 0, blush: 0,
+  smooth: 0, texture: 70, evenTone: 0, teeth: 0, eyes: 0, glare: 0, lipColour: 0, blush: 0, neckWrinkles: 0,
   slim: 0, jaw: 0, chin: 0, nose: 0, eyeSize: 0, lips: 0, smile: 0,
   exposure: 0, contrast: 0, highlights: 0, shadows: 0,
   temp: 0, tint: 0, saturation: 0, vibrance: 0, sharpen: 0,
@@ -52,6 +52,7 @@ export const GROUPS: Group[] = [
       S('foreheadWrinkles', 'Forehead wrinkles'), S('elevenLines', 'Eleven lines'), S('crowsFeet', 'Eye wrinkles'), S('nasalWrinkles', 'Nasal wrinkles'),
       S('smileLines', 'Smile line'), S('cheekWrinkles', 'Cheek wrinkles'), S('marionette', 'Marionette lines'), S('perioral', 'Perioral wrinkles'),
     ]},
+    { title: 'Body refinement', items: [S('neckWrinkles', 'Neck wrinkles')] },
   ]},
   { id: 'skin', title: 'Skin retouching', sections: [{ title: 'Facial skin', items: [S('evenTone', 'Even skin tone'), S('smooth', 'Skin softening'), S('texture', 'Keep texture')] }] },
   { id: 'face', title: 'Facial reshape', sections: [{ items: [

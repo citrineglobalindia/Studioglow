@@ -51,7 +51,7 @@ function drawMask(ctx: Ctx, m: Mask) {
  * Region masks. `data`, RGBA: R skin, G inside of mouth (teeth), B eyes, A under-eye area.
  * `data2`, RGBA: R lips, G forehead, B eye wrinkles (crow's feet), A smile lines.
  * `data3`, RGBA: R eleven lines (between the brows), G nasal wrinkles, B cheeks, A marionette lines.
- * `data4`, RGBA: R around the mouth, G nostrils, B where spectacle lenses sit.
+ * `data4`, RGBA: R around the mouth, G nostrils, B where spectacle lenses sit, A the neck under the chin.
  * Edges are hard here; the renderer feathers them.
  */
 export function buildRegionMask(a: Analysis, aspect: number): { data: Uint8Array; data2: Uint8Array; data3: Uint8Array; data4: Uint8Array; w: number; h: number } {
@@ -60,7 +60,7 @@ export function buildRegionMask(a: Analysis, aspect: number): { data: Uint8Array
   const h = aspect >= 1 ? Math.max(16, Math.round(long / aspect)) : long;
   const skin = layer(w, h), teeth = layer(w, h), eyes = layer(w, h), under = layer(w, h);
   const lips = layer(w, h), brow = layer(w, h), crow = layer(w, h), smile = layer(w, h);
-  const eleven = layer(w, h), nasal = layer(w, h), cheek = layer(w, h), mario = layer(w, h), peri = layer(w, h), nost = layer(w, h), lens = layer(w, h), none = layer(w, h);
+  const eleven = layer(w, h), nasal = layer(w, h), cheek = layer(w, h), mario = layer(w, h), peri = layer(w, h), nost = layer(w, h), lens = layer(w, h), neck = layer(w, h), none = layer(w, h);
 
   if (a.skin) drawMask(skin, a.skin);
   else for (const f of a.faces) poly(skin, pick(f, OVAL), '#fff');
@@ -106,6 +106,7 @@ export function buildRegionMask(a: Analysis, aspect: number): { data: Uint8Array
     // around the mouth, lips left out
     poly(peri, pick(f, LIPS_OUT), '#fff', ew * 0.4); poly(peri, pick(f, LIPS_OUT), '#000', ew * 0.03);
     line(nost, pick(f, NOSE_BASE), '#fff', ew * 0.3);
+    { const c = mix(f[10], f[152], 1.42), fwp = dist(f[234], f[454], w, h); neck.fillStyle = '#fff'; neck.beginPath(); neck.ellipse(c.x * w, c.y * h, fwp * 0.6, dist(f[10], f[152], w, h) * 0.3, Math.atan2((f[454].y - f[234].y) * h, (f[454].x - f[234].x) * w), 0, Math.PI * 2); neck.fill(); }
     for (const [o, i] of [[33, 133], [263, 362]]) blob(lens, mix(f[o], f[i], 0.5), ew * 1.15, ew * 0.9);
   }
   const pack = (layers: Ctx[]) => {
@@ -113,7 +114,7 @@ export function buildRegionMask(a: Analysis, aspect: number): { data: Uint8Array
     for (let i = 0; i < w * h; i++) for (let k = 0; k < 4; k++) out[i * 4 + k] = ch[k][i * 4];
     return out;
   };
-  return { data: pack([skin, teeth, eyes, under]), data2: pack([lips, brow, crow, smile]), data3: pack([eleven, nasal, cheek, mario]), data4: pack([peri, nost, lens, none]), w, h };
+  return { data: pack([skin, teeth, eyes, under]), data2: pack([lips, brow, crow, smile]), data3: pack([eleven, nasal, cheek, mario]), data4: pack([peri, nost, lens, neck]), w, h };
 }
 
 export function maskToBytes(m: Mask): { data: Uint8Array; w: number; h: number } {

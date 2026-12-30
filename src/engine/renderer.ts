@@ -115,7 +115,7 @@ void main(){
         float dl2=lum(n3)-lum(base); base+=clamp(dl2,-0.04,0.04)*0.35*u_even;
       }
     }
-    float wk=min(M2.g*p3.x+M3.r*p3.y+M2.b*p3.z+M3.g*p3.w+M2.a*p4.x+M3.b*p4.y+M3.a*p4.z+M4.r*p4.w,1.);
+    float wk=min(M2.g*p3.x+M3.r*p3.y+M2.b*p3.z+M3.g*p3.w+M2.a*p4.x+M3.b*p4.y+M3.a*p4.z+M4.r*p4.w+M4.a*p5.z,1.);
     if(wk>0.){
       // A wrinkle is a narrow dark line. u_lw is the skin with such lines closed up, so the gap between it and the
       // skin is the line itself; where a line is found, the sharp dark core left in the fine detail is lifted too.
@@ -394,13 +394,13 @@ export class Renderer {
       P[0].set([a('smooth'), q.texture / 100, a('evenTone'), cl], i * 4);
       P[1].set([a('shine'), a('darkCircles'), a('eyeBags'), a('lipLines')], i * 4);
       P[2].set([a('teeth'), a('eyes'), a('nostril'), a('glare')], i * 4);
-      P[5].set([a('lipColour'), a('blush'), 0, 0], i * 4);
+      P[5].set([a('lipColour'), a('blush'), a('neckWrinkles'), 0], i * 4);
       P[3].set([a('foreheadWrinkles'), a('elevenLines'), a('crowsFeet'), a('nasalWrinkles')], i * 4);
       P[4].set([a('smileLines'), a('cheekWrinkles'), a('marionette'), a('perioral')], i * 4);
       hm[i] = ms;
       if (i < ppl.length) {
         const lines = P[3].subarray(i * 4, i * 4 + 4).some(x => x > 0) || P[4].subarray(i * 4, i * 4 + 4).some(x => x > 0);
-        any.lines ||= lines; any.glare ||= a('glare') > 0; any.wide ||= a('evenTone') > 0 || a('shine') > 0; any.heal ||= ms > 0;
+        any.lines ||= lines || a('neckWrinkles') > 0; any.skin ||= a('neckWrinkles') > 0; any.glare ||= a('glare') > 0; any.wide ||= a('evenTone') > 0 || a('shine') > 0; any.heal ||= ms > 0;
         any.skin ||= lines || cl > 0 || ['smooth', 'darkCircles', 'evenTone', 'shine', 'eyeBags', 'lipLines', 'nostril', 'glare'].some(k => a(k as keyof Settings) > 0);
       }
     }
