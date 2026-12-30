@@ -32,7 +32,7 @@
     <section id="stage" class="stage">
       <div id="empty" class="empty">
         <h1>Drop portraits here</h1>
-        <p>JPEG, PNG, WebP or iPhone HEIC. Faces are found automatically, and every photo stays on this computer.</p>
+        <p>JPEG, PNG, WebP, iPhone HEIC or camera RAW (Sony ARW and others). Faces are found automatically, and every photo stays on this computer.</p>
         <button id="btnAdd2" class="btn primary">Choose photos</button>
       </div>
       <div id="view" class="view" hidden><div id="sheet" class="sheet"><canvas id="canvas"></canvas><canvas id="paint" class="paint"></canvas><div id="split" class="split" hidden><span class="tag before">Before</span><span class="tag after">After</span><span class="grip"></span></div></div></div>
@@ -49,7 +49,7 @@
     <footer class="strip" aria-label="Photos">
       <button id="btnAdd" class="add">Add photos</button>
       <ol id="frames" class="frames"></ol>
-      <input id="file" type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,.heic,.heif" multiple hidden />
+      <input id="file" type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif,.heic,.heif,.arw,.srf,.sr2,.cr2,.cr3,.nef,.nrw,.dng,.raf,.orf,.rw2,.pef" multiple hidden />
     </footer>
   </main>
   <script type="module" src="/src/main.ts"></script>

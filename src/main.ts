@@ -269,9 +269,29 @@ async function makeThumb(file: File): Promise<string> {
   return new Promise(res => c.toBlob(b => res(URL.createObjectURL(b!)), 'image/jpeg', 0.8));
 }
 const isHeic = (f: File) => /\.(heic|heif)$/i.test(f.name) || /image\/hei[cf]/.test(f.type);
-const isImage = (f: File) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|avif|heic|heif)$/i.test(f.name);
+const RAW_EXT = /\.(arw|srf|sr2|cr2|cr3|nef|nrw|dng|raf|orf|rw2|pef)$/i;
+const isRaw = (f: File) => RAW_EXT.test(f.name);
+const isImage = (f: File) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|avif|heic|heif)$/i.test(f.name) || isRaw(f);
+/** Camera RAW (Sony ARW and others): developed in the browser with LibRaw using the camera's white balance, then edited like any photo. */
+async function developRaw(file: File): Promise<File> {
+  const { default: LibRaw } = await import('libraw-wasm');
+  const raw = new LibRaw();
+  try {
+    await raw.open(new Uint8Array(await file.arrayBuffer()), { useCameraWb: true, outputColor: 1, outputBps: 8, userQual: 3 });
+    const img = await raw.imageData();
+    if (!img || !img.width || !img.height) throw new Error('the RAW file could not be decoded');
+    const { width: w, height: h, colors, data } = img, src = data as Uint8Array;
+    const c = el('canvas', { width: w, height: h }), ctx = c.getContext('2d')!, id = ctx.createImageData(w, h), out = id.data;
+    if (colors >= 3) for (let i = 0, j = 0; i < w * h; i++, j += colors) { out[i * 4] = src[j]; out[i * 4 + 1] = src[j + 1]; out[i * 4 + 2] = src[j + 2]; out[i * 4 + 3] = 255; }
+    else for (let i = 0; i < w * h; i++) { out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = src[i]; out[i * 4 + 3] = 255; }
+    ctx.putImageData(id, 0, 0);
+    const blob = await new Promise<Blob>((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('the browser could not encode the developed photo')), 'image/jpeg', 0.97));
+    return new File([blob], file.name, { type: 'image/jpeg' });
+  } finally { raw.dispose(); }
+}
 /** iPhone HEIC photos: Safari opens them natively, other browsers need them decoded first. */
 async function readable(file: File): Promise<File> {
+  if (isRaw(file)) return developRaw(file);
   if (!isHeic(file)) return file;
   try { (await createImageBitmap(file)).close(); return file; } catch { /* browser cannot decode HEIC itself */ }
   const { heicTo } = await import('heic-to');
@@ -285,15 +305,16 @@ async function addFiles(list: FileList | File[]) {
   for (const raw of files) {
     try {
       if (isHeic(raw)) busy(`Converting ${raw.name}…`);
+      if (isRaw(raw)) busy(`Developing ${raw.name}…`);
       const file = await readable(raw);
-      if (isHeic(raw) && !current) busy(null);
+      if ((isHeic(raw) || isRaw(raw)) && !current) busy(null);
       photos.push({ id: nextId++, file, name: file.name, thumb: await makeThumb(file), settings: { ...DEFAULTS } }); renderFrames();
     }
-    catch { failed++; }
+    catch (e) { console.warn('could not open', raw.name, e); failed++; }
     if (!current && photos.length) void select(photos[0]);
   }
   setEnabled();
-  if (skipped + failed) statusEl.textContent = `${skipped + failed} file${skipped + failed > 1 ? 's' : ''} could not be opened. Use JPEG, PNG, WebP or HEIC; RAW files are not supported yet.`;
+  if (skipped + failed) statusEl.textContent = `${skipped + failed} file${skipped + failed > 1 ? 's' : ''} could not be opened. Use JPEG, PNG, WebP, HEIC or a camera RAW file such as Sony ARW.`;
 }
 function removePhoto(p: Photo) {
   const i = photos.indexOf(p); if (i < 0) return;
@@ -361,7 +382,12 @@ function slider(key: keyof Settings, label: string, min: number, max: number, su
   row.ondblclick = () => set(DEFAULTS[key] as number);
   controls.push(refresh); return row;
 }
-function toggle(key: 'moles' | 'beardProtect', label: string) {
+function soonRow(label: string) {
+  const row = el('div', { className: 'row soon', title: 'Not available yet' }, el('label', { textContent: label }), el('output', { textContent: '0' }), el('input', { type: 'range', min: '0', max: '100', value: '0', disabled: true }));
+  row.querySelector('input')!.setAttribute('aria-label', `${label} (not available yet)`);
+  return row;
+}
+function toggle(key: 'moles' | 'beardProtect' | 'redEye', label: string) {
   const id = `t-${key}`, box = el('input', { type: 'checkbox', id });
   box.onchange = () => { if (!current) return; setValue(current, key, box.checked); changed(); };
   controls.push(() => { box.checked = current ? shown(current)[key] : DEFAULTS[key]; box.disabled = !current; });
@@ -437,12 +463,13 @@ function drawLooks() {
 function buildPanel() {
   const body = $('panelBody'), foot = $('panelFoot');
   $('panelHead').append(slider('master', 'Master slider', 0, 100));
+  body.append(el('p', { className: 'note legend', textContent: 'Greyed-out controls are in the plan but not available yet.' }));
 
   for (const g of GROUPS) {
     const kids: Node[] = [];
     for (const sec of g.sections) {
       if (sec.title) kids.push(el('h3', { className: 'sec', textContent: sec.title }));
-      for (const it of sec.items) kids.push('toggle' in it ? toggle(it.toggle, it.label) : slider(it.key, it.label, it.min, it.max, it.sub));
+      for (const it of sec.items) kids.push('soon' in it ? soonRow(it.soon) : 'toggle' in it ? toggle(it.toggle, it.label) : slider(it.key, it.label, it.min, it.max, it.sub));
       if (g.id === 'blemish' && sec.title === 'Face refinement') {
         // hand-picked removal
         const pickBtn = el('button', { className: 'btn small', textContent: 'Pick marks by hand' });

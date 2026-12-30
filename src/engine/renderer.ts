@@ -20,7 +20,7 @@ vec2 warpUV(vec2 uv){
   for(int i=0;i<MAXW;i++){ if(i>=u_wn) break;
     vec2 q=p-u_wc[i].xy; float r2=u_wc[i].z*u_wc[i].z; float d2=dot(q,q);
     if(d2<r2){
-      if(u_wc[i].w<0.5){ vec2 m=u_wm[i].xy; float k=(r2-d2)/(r2-d2+dot(m,m)); d-=m*k*k; }
+      if(u_wc[i].w<0.5){ float k=1.0-d2/r2; d-=u_wm[i].xy*k*k; } // smooth bump: full at the middle, nothing at the rim, no sudden step
       else { float t=1.0-d2/r2; d-=q*u_wm[i].z*t*t; }
     }
   }
@@ -55,7 +55,7 @@ const FS_MAIN = HEAD + WARP + `
 uniform sampler2D u_a; uniform sampler2D u_s; uniform sampler2D u_b; uniform sampler2D u_l; uniform sampler2D u_l3; uniform sampler2D u_lw; uniform sampler2D u_mask; uniform sampler2D u_mask2; uniform sampler2D u_mask3; uniform sampler2D u_mask4; uniform sampler2D u_open; uniform sampler2D u_face;
 uniform float u_hasOpen;
 // one entry per person in the photo: see Renderer.draw for what each component holds
-uniform vec4 u_p0[8]; uniform vec4 u_p1[8]; uniform vec4 u_p2[8]; uniform vec4 u_p3[8]; uniform vec4 u_p4[8]; uniform vec4 u_p5[8]; uniform sampler2D u_og;
+uniform vec4 u_p0[8]; uniform vec4 u_p1[8]; uniform vec4 u_p2[8]; uniform vec4 u_p3[8]; uniform vec4 u_p4[8]; uniform vec4 u_p5[8]; uniform vec4 u_p6[8]; uniform sampler2D u_og;
 uniform float u_hasSkin; uniform float u_hasMask;
 uniform float u_blem,u_sharp;
 uniform float u_expo,u_contrast,u_high,u_shad,u_sat,u_vib; uniform vec3 u_wb;
@@ -83,7 +83,7 @@ void main(){
   vec4 p0=u_p0[fi], p1=u_p1[fi], p2=u_p2[fi], p3=u_p3[fi], p4=u_p4[fi];
   float u_smooth=p0.x, u_tex=p0.y, u_even=p0.z, u_clean=p0.w;
   float u_shine=p1.x, u_dc=p1.y, u_bags=p1.z, u_lips=p1.w;
-  float u_teeth=p2.x, u_eyes=p2.y, u_nost=p2.z, u_glare=p2.w; vec4 p5=u_p5[fi];
+  float u_teeth=p2.x, u_eyes=p2.y, u_nost=p2.z, u_glare=p2.w; vec4 p5=u_p5[fi]; vec4 p6=u_p6[fi];
   float open=u_hasOpen>0.5 ? texture(u_open,muv).a : 1.; // 1 on open skin, 0 on beard, hairline and edges
   vec3 res=A;
   if(u_hasSkin>0.5){
@@ -154,9 +154,16 @@ void main(){
   float tooth=smoothstep(0.28,0.5,l)*(1.-smoothstep(0.3,0.55,(mx-mn)/max(mx,1e-3)));
   if(p5.x>0.){ float l=lum(res); res=mix(res,mix(vec3(l),res,1.+0.5*p5.x)*(1.-0.08*p5.x),M2.r); } // lip colour: richer and a little deeper
   if(p5.y>0.) res+=M3.b*M.r*p5.y*vec3(0.055,-0.004,0.006); // blush on the cheeks
+  if(p5.w>0.) res=mix(res,texture(u_b,v_uv).rgb,M.g*p5.w*0.8); // teeth flaws: even out stains and small gaps
   float tw=M.g*tooth*u_teeth;
   res=mix(res,mix(res,vec3(l),0.65)*1.12,tw);
   // eyes: lift and add clarity
+  if(p6.x>0.){ // whites of the eyes: brighter and less veined, iris and lashes left alone
+    float sp=max(res.r,max(res.g,res.b))-min(res.r,min(res.g,res.b)); float lw2=lum(res);
+    float wht=smoothstep(0.3,0.55,lw2)*(1.-smoothstep(0.1,0.25,sp));
+    res=mix(res,mix(vec3(lw2),res,0.45)*1.1,M.b*wht*p6.x);
+  }
+  if(p6.y>0.){ float rd=smoothstep(0.14,0.32,res.r-max(res.g,res.b)); res=mix(res,vec3(lum(res)*0.55),M.b*rd*p6.y); } // red eye
   float ew=M.b*u_eyes;
   res+=ew*(fine*1.6+res*0.10);
   res+=fine*u_sharp*1.4;
@@ -386,22 +393,23 @@ export class Renderer {
     // p0 smooth, texture, even tone, clean-up | p1 shine, dark circles, eye bags, lips | p2 teeth, eyes, nostrils, -
     // p3 forehead, eleven, eye, nasal wrinkles | p4 smile, cheek, marionette, perioral wrinkles
     const ppl = people?.length ? people.slice(0, 8) : [s];
-    const P = [0, 1, 2, 3, 4, 5].map(() => new Float32Array(32)), hm = new Float32Array(8);
+    const P = [0, 1, 2, 3, 4, 5, 6].map(() => new Float32Array(32)), hm = new Float32Array(8);
     const any = { skin: false, wide: false, lines: false, heal: false, glare: false };
     for (let i = 0; i < 8; i++) {
       const q = ppl[Math.min(i, ppl.length - 1)], ms = q.master / 100, a = (k: keyof Settings) => (q[k] as number) / 100 * ms;
       const cl = this.heal ? (clean[Math.min(i, clean.length - 1)] ?? 0) * ms : 0;
-      P[0].set([a('smooth'), q.texture / 100, a('evenTone'), cl], i * 4);
+      P[0].set([Math.max(a('smooth'), a('soften')), q.texture / 100 * (1 - 0.7 * a('soften')), a('evenTone'), cl], i * 4);
       P[1].set([a('shine'), a('darkCircles'), a('eyeBags'), a('lipLines')], i * 4);
       P[2].set([a('teeth'), a('eyes'), a('nostril'), a('glare')], i * 4);
-      P[5].set([a('lipColour'), a('blush'), a('neckWrinkles'), 0], i * 4);
+      P[5].set([a('lipColour'), a('blush'), a('neckWrinkles'), a('teethFlaws')], i * 4);
+      P[6].set([a('eyeWhite'), q.redEye ? ms : 0, 0, 0], i * 4);
       P[3].set([a('foreheadWrinkles'), a('elevenLines'), a('crowsFeet'), a('nasalWrinkles')], i * 4);
       P[4].set([a('smileLines'), a('cheekWrinkles'), a('marionette'), a('perioral')], i * 4);
       hm[i] = ms;
       if (i < ppl.length) {
         const lines = P[3].subarray(i * 4, i * 4 + 4).some(x => x > 0) || P[4].subarray(i * 4, i * 4 + 4).some(x => x > 0);
         any.lines ||= lines || a('neckWrinkles') > 0; any.skin ||= a('neckWrinkles') > 0; any.glare ||= a('glare') > 0; any.wide ||= a('evenTone') > 0 || a('shine') > 0; any.heal ||= ms > 0;
-        any.skin ||= lines || cl > 0 || ['smooth', 'darkCircles', 'evenTone', 'shine', 'eyeBags', 'lipLines', 'nostril', 'glare'].some(k => a(k as keyof Settings) > 0);
+        any.skin ||= lines || cl > 0 || ['smooth', 'soften', 'teethFlaws', 'darkCircles', 'evenTone', 'shine', 'eyeBags', 'lipLines', 'nostril', 'glare'].some(k => a(k as keyof Settings) > 0);
       }
     }
 

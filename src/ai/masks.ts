@@ -158,6 +158,9 @@ export function buildWarps(faces: Pt[][], settings: Settings | Settings[], aspec
 
     for (const i of [132, 172, 136, 361, 397, 365]) toward(i, 0.30, v('slim') * 0.022);
     for (const i of [150, 176, 379, 400]) toward(i, 0.17, v('jaw') * 0.024);
+    for (const i of [123, 352]) toward(i, 0.2, v('cheekbones') * 0.018);
+    for (const i of [172, 136, 397, 365]) toward(i, 0.2, v('vShape') * 0.02);
+    { const top = P(10), bot = P(152); zoom([(top[0] + bot[0]) / 2, (top[1] + bot[1]) / 2], 0.85 * fw, v('faceSize') * 0.1); }
     push(P(152), 0.26 * fw, [down[0] * v('chin') * 0.045 * fw, down[1] * v('chin') * 0.045 * fw]);
     for (const i of [129, 358]) toward(i, 0.11, v('nose') * 0.018);
     // double chin: the fold under the chin is drawn up towards the jaw

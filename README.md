@@ -58,6 +58,12 @@ Group chips (Female, Male, Child, Elderly) come from the optional face-lens mode
 
 What Evoto has and where StudioShark stands: `docs/EVOTO_REFERENCE.md`.
 
+### Camera RAW
+
+Sony ARW and other RAW files (CR2, CR3, NEF, DNG, RAF, ORF, RW2, PEF) are developed in the browser with LibRaw
+(`libraw-wasm`; LibRaw itself is LGPL-2.1 / CDDL) using the camera's white balance, 8-bit sRGB, then edited like any
+photo. The decoder is loaded only when a RAW file is opened.
+
 ## Deploy
 
 Pushes to `main` deploy automatically to https://studioshark-retouch.vercel.app through the connected Vercel project.

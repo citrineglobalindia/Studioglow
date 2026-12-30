@@ -14,6 +14,7 @@ Evoto's), **Not built**. "Needs a model" means it cannot be done well with the t
 | Tool panel on the right, Save Preset and Sync at the bottom | Done: Save preset, Sync, Reset |
 | Library view (import, folders) | Not built |
 | Top tools: Hand, Liquify brush, Healing tool, Matte refinement, undo history | Basic: pan, pick-marks-by-hand healing brush with undo. No liquify brush, matte brush or history. |
+| Opens camera RAW | Done: Sony ARW and other RAW files are developed in the browser (8-bit, camera white balance; no RAW exposure recovery) |
 | Export dialog | Basic: JPEG, PNG for cut-outs, zip for batches; long edge capped at 6000 px |
 
 ## Right-rail tabs
@@ -94,3 +95,12 @@ Every tab was opened in the app. Tabs marked "top only" are long lists whose low
 ## Credits
 
 Grouping of people uses face-lens by snakajima, CC BY 4.0 (`public/models/face_lens_ATTRIBUTION.csv`).
+
+## Panel parity (30 Dec 2026)
+
+The Portrait retouching panel now lists every Evoto section and sub-control in Evoto's order. Controls StudioShark
+cannot do yet are shown greyed out. Added in this pass: Skin softening, Cheekbones, Face size, V-shape, Teeth flaws
+removal, Eye white enhance, Red eye removal. Left / right split sliders, style thumbnails (Smile generation,
+Catchlights, Makeup suite) and everything under Hair, Hands, Full body reshape, Feet and AI Lab are greyed out.
+
+Still to do: a side-by-side check of each working control against Evoto's result on the same photo.
