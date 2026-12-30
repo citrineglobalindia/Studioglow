@@ -406,7 +406,7 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
     ctx.drawImage(preview, r.x, r.y, r.w, r.h, 0, 0, N, N);
     const fpx = ctx.getImageData(0, 0, N, N).data;
     const fwFace = face.fw * N / ((r.w + r.h) / 2);
-    let inOval: Uint8ClampedArray | null = null;
+    let inOval: Uint8ClampedArray | null = null, nearOval: Uint8ClampedArray | null = null;
     if (face.oval) {
       octx.fillStyle = '#000'; octx.fillRect(0, 0, N, N); octx.fillStyle = '#fff'; octx.beginPath();
       face.oval.forEach((p, i) => { const x = (p.x * W - r.x) / r.w * N, y = (p.y * H - r.y) / r.h * N; if (i) octx.lineTo(x, y); else octx.moveTo(x, y); });
@@ -422,7 +422,7 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
     for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
       const i = y * N + x, u = (r.x + (x + 0.5) / N * r.w) / W, v = (r.y + (y + 0.5) / N * r.h) / H;
       const ru = Math.min(region.w - 1, (u * region.w) | 0), rv = Math.min(region.h - 1, (v * region.h) | 0);
-      const onFace = inOval ? inOval[i * 4] > 128 : !!a.faceSkin && sampleMask(a.faceSkin, u, v) > 0.5; // never body skin or background
+      const onFace = inOval ? inOval[i * 4] > 128 || (!!nearOval && nearOval[i * 4] > 128 && !!a.faceSkin && sampleMask(a.faceSkin, u, v) > 0.6) : !!a.faceSkin && sampleMask(a.faceSkin, u, v) > 0.5; // never body skin or background
       faceSkin[i] = onFace && region.data[(rv * region.w + ru) * 4] > 200 ? 1 : 0;
       hairSeg[i] = a.hair && sampleMask(a.hair, u, v) > 0.4 ? 1 : 0;
     }
@@ -519,8 +519,6 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
           found = 0;
           if (opts.acne > 0) found += blobs(dr, skin, Math.max(0.022 * fl, k * mr) * kA, Math.max(0.013 * fl, 0.55 * k * mr) * kA, fw * redMax, spot, near, lA, tol, minOpen);
           if (opts.freckles > 0 || opts.moles) found += blobs(dl, skin, Math.max(0.075 * fl, 3.2 * q * ml) * kF, lo * kF, fw * darkMax, spot, near, lA, tol, minOpen, darkCeil, crowd, lv.crowd);
-          // a mole is compact and very dark: with mole removal on it may sit close to the lips or the edge of the face
-          if (opts.moles) found += blobs(dl, skin, 0.3, 0.16, fw * 0.12, spot, near, lA, tol, minOpen, 0.985, undefined, 1, 0.7);
           if (lv.bright && opts.acne > 0) found += blobs(db, skin, Math.max(0.085 * fl, 3.6 * q * mb) * kA, Math.max(0.055 * fl, 2.4 * q * mb) * kA, fw * 0.035, spot, near, lA, tol, minOpen);
           hole = dilate(spot, Math.max(2, fw * lv.grow));
           let area = 0;
