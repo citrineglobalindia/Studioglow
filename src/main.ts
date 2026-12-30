@@ -277,7 +277,7 @@ async function developRaw(file: File): Promise<File> {
   const { default: LibRaw } = await import('libraw-wasm');
   const raw = new LibRaw();
   try {
-    await raw.open(new Uint8Array(await file.arrayBuffer()), { useCameraWb: true, outputColor: 1, outputBps: 8, userQual: 3 });
+    await raw.open(new Uint8Array(await file.arrayBuffer()), { useCameraWb: true, outputColor: 1, outputBps: 8, userQual: 3, gamm: [1 / 2.4, 12.92], bright: 1.2 }); // sRGB tone curve and a lift: LibRaw's defaults came out darker than Evoto's rendering of the same file
     const img = await raw.imageData();
     if (!img || !img.width || !img.height) throw new Error('the RAW file could not be decoded');
     const { width: w, height: h, colors, data } = img, src = data as Uint8Array;

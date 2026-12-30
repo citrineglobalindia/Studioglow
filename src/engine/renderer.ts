@@ -111,7 +111,7 @@ void main(){
       }
       if(u_even>0.){ // pull patchy redness back to the face's broad skin tone
         float ex=max((base.r-base.g)-(n3.r-n3.g),0.)*u_even*c3;
-        base.r-=ex*0.8; base.g+=ex*0.12;
+        base.r-=ex*0.45; base.g+=ex*0.07; // evens blotches but leaves a blush in place
         float dl2=lum(n3)-lum(base); base+=clamp(dl2,-0.04,0.04)*0.35*u_even;
       }
     }

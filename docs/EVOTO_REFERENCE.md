@@ -110,9 +110,12 @@ Same photo in both apps, Evoto's 3000 px trial preview against StudioShark's pre
 | Date | Photo | Control (Evoto value) | Evoto | StudioShark | Status |
 |---|---|---|---|---|---|
 | 30 Dec 2026 | DSC09976.ARW, bride | Freckles & Acne (98) | No visible change on made-up skin | No visible change | Matches |
-| 30 Dec 2026 | DSC09976.ARW, bride | Face Mole Removal (on) | Removes the mole beside the mouth; also fades the bindi | Keeps the bindi (intended); does **not** remove that mole, which sits at the edge of the face where marks are not yet searched | Open |
+| 30 Dec 2026 | DSC09976.ARW, bride | Face Mole Removal (on) | Removes the mole beside the mouth; also fades the bindi | Keeps the bindi (intended); does **not** remove that mole, which sits at the edge of the face where marks are not yet searched; Pick marks by hand removes it | Open |
 | 30 Dec 2026 | DSC09976.ARW, bride | Reduce Face Shine (98) | Forehead, nose and cheek highlights clearly lower, skin colour kept | Retuned stronger after this check; close on the forehead, slightly greyer on the nose | Close |
 | 30 Dec 2026 | DSC09976.ARW, bride | Dark Circles (98), Eye Bags (93) | Subtle | Subtle | Close |
-| 30 Dec 2026 | DSC09976.ARW | RAW rendering | Lighter, more neutral | Darker and pinker (LibRaw defaults) | Open |
+| 30 Dec 2026 | DSC09976.ARW | RAW rendering | Lighter, more neutral | Now developed with the sRGB tone curve and a 1.2 lift: brightness is close, skin is still pinker and more saturated | Close |
+| 30 Dec 2026 | DSC09976.ARW, bride | Even (Dodge & Burn) (98) | Evens blotches, blush kept | Was removing the blush; redness pull reduced so the blush stays | Close |
+| 30 Dec 2026 | DSC09976.ARW, bride | Textured Smoothing (98) | Light smoothing, texture kept | Light smoothing, texture kept | Close |
+| 30 Dec 2026 | DSC09976.ARW, bride | Skin Softening (98) | Stronger smoothing | Stronger smoothing | Close |
 
-Still to check: every wrinkle slider, Skin retouching, Facial reshape, Teeth, Eyes, Makeup.
+Still to check: every wrinkle slider, Facial reshape, Teeth, Eyes, Makeup. "Close" is judged by eye at preview size, not measured.
