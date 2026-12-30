@@ -18,6 +18,8 @@ import type { Analysis, Mask, Pt } from './analyze';
  */
 export interface Heal { data: Uint8Array; w: number; h: number; spots: number; }
 export type MarkLevel = 'normal' | 'medium' | 'deep';
+/** What to remove: freckles and acne are 0..1 (0 = leave that kind alone); moles and beard are switches. */
+export interface MarkOptions { freckles: number; acne: number; moles: boolean; beard: boolean; }
 
 interface Level { ringTol: number; k: number; redMax: number; darkMax: number; darkCeil: number; passes: number; grow: number; areaCap: number; crowd: number; bright: boolean; clean: number; }
 const LEVELS: Record<MarkLevel, Level> = {
@@ -303,7 +305,7 @@ function sampleMask(m: Mask, u: number, v: number): number {
  * by darkness and from the segmenter), strong shape edges (ear folds, nose and jaw contours, glasses),
  * and lip-coloured areas on faces that have no landmarks to locate the lips.
  */
-function protectMap(lum: Float32Array, rgRaw: Float32Array, baseSkin: Uint8Array, hairSeg: Uint8Array, fw: number, landmarks: boolean): Uint8Array {
+function protectMap(lum: Float32Array, rgRaw: Float32Array, baseSkin: Uint8Array, hairSeg: Uint8Array, fw: number, landmarks: boolean, beard: boolean): Uint8Array {
   const lumBroad = gauss(lum, fw * 0.03);
   // fine texture energy: pores are faint, hair is strong
   const lumFine = gauss(lum, Math.max(1, fw * 0.004)), e = new Float32Array(NN);
@@ -324,7 +326,7 @@ function protectMap(lum: Float32Array, rgRaw: Float32Array, baseSkin: Uint8Array
   const parts = (globalThis as { __HEAL_PARTS?: Uint8Array[] }).__HEAL_PARTS, part = parts ? new Uint8Array(NN) : null;
   for (let i = 0; i < NN; i++) {
     // hair is textured AND darker than the skin; very strong texture counts on its own (grey beard, stray strands)
-    const hairy = (T[i] > tThr && lumBroad[i] < DARK * lRef) || T[i] > STRONG * tThr || (lumBroad[i] < 0.5 * lRef && T[i] > 0.6 * tThr);
+    const hairy = beard && ((T[i] > tThr && lumBroad[i] < DARK * lRef) || T[i] > STRONG * tThr || (lumBroad[i] < 0.5 * lRef && T[i] > 0.6 * tThr));
     const lippy = !landmarks && rgBroad[i] - rgRef > 0.1;
     const edgy = gB[i] > gThr;
     p[i] = hairy || hairSeg[i] || edgy || lippy ? 1 : 0;
@@ -354,8 +356,12 @@ function writeDelta(heal: Uint8Array, W: number, r: Rect, delta: Float32Array, f
   }
 }
 
-export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, region: { data: Uint8Array; w: number; h: number }, level: MarkLevel, progress?: Progress): Promise<Heal | null> {
-  const W = preview.width, H = preview.height, lv = LEVELS[level];
+/**
+ * `level` 'off' removes nothing but still maps open skin (the alpha channel), which the renderer uses to keep
+ * wrinkle and clean-up work off beard, hairline and edges.
+ */
+export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, region: { data: Uint8Array; w: number; h: number }, level: MarkLevel | 'off', opts: MarkOptions, progress?: Progress): Promise<Heal | null> {
+  const W = preview.width, H = preview.height, lv = LEVELS[level === 'off' ? 'normal' : level];
   const regions = faceRegions(a, W, H);
   if (!regions.length) return null;
   const heal = new Uint8Array(W * H * 4).fill(128);
@@ -400,7 +406,7 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
       const R = fpx[i * 4] / 255, G = fpx[i * 4 + 1] / 255, B = fpx[i * 4 + 2] / 255;
       lum0[i] = 0.2126 * R + 0.7152 * G + 0.0722 * B; rg0[i] = (R - G) / (lum0[i] + 0.1);
     }
-    const faceProtect = protectMap(lum0, rg0, faceSkin, dilate(hairSeg, fwFace * 0.02), fwFace, !!face.oval);
+    const faceProtect = protectMap(lum0, rg0, faceSkin, dilate(hairSeg, fwFace * 0.02), fwFace, !!face.oval, opts.beard);
 
     { // open-skin map for this face, softened, into the alpha channel
       const of = new Float32Array(NN); for (let i = 0; i < NN; i++) of[i] = faceSkin[i] && !faceProtect[i] ? 1 : 0;
@@ -421,7 +427,7 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
     }
     let faceSpots = 0;
     const dbgHoles = new Uint8Array(NN);
-    for (let ti = 0; ti < tiles.length; ti++) {
+    for (let ti = 0; ti < tiles.length && level !== 'off' && (opts.freckles > 0 || opts.acne > 0 || opts.moles); ti++) {
       const t = tiles[ti];
       if (tiles.length > 1) progress?.(`Removing face marks… ${Math.round(ti / tiles.length * 100)}%`);
       const fw = face.fw * N / ((t.w + t.h) / 2); // face width in tile pixels
@@ -473,7 +479,11 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
         // faces without landmarks have only estimated protection, so they get the stricter island test
         const tol = face.oval ? lv.ringTol * 1.45 : lv.ringTol * 1.15, minOpen = face.oval ? 0.45 : 0.55;
         // and only small marks are touched there, whatever the level
-        const redMax = face.oval ? lv.redMax : Math.min(lv.redMax, 0.08), darkMax = face.oval ? lv.darkMax : Math.min(lv.darkMax, 0.06);
+        const redMax = face.oval ? lv.redMax : Math.min(lv.redMax, 0.08);
+        // with mole removal, larger and much darker marks go too
+        const darkMax = opts.moles ? Math.max(lv.darkMax, 0.12) : face.oval ? lv.darkMax : Math.min(lv.darkMax, 0.06), darkCeil = opts.moles ? 0.88 : lv.darkCeil;
+        // a lower slider means that kind of mark has to be more obvious before it is touched
+        const kA = 1 + (1 - opts.acne) * 1.6, kF = opts.freckles > 0 ? 1 + (1 - opts.freckles) * 1.6 : 1;
         const mr = mad(dr, skin), ml = mad(dl, skin), mb = mad(db, skin);
         let hole: Uint8Array = new Uint8Array(NN), found = 0, k = lv.k;
         for (let attempt = 0; attempt < 3; attempt++, k *= 1.4) {
@@ -481,9 +491,10 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
           const lo = Math.max(0.05 * fl, 2.2 * q * ml), crowdF = new Float32Array(NN);
           for (let i = 0; i < NN; i++) crowdF[i] = skin[i] && dl[i] > lo ? 1 : 0;
           const crowd = box(crowdF, N, N, Math.max(3, Math.round(fw * 0.05)));
-          found = blobs(dr, skin, Math.max(0.022 * fl, k * mr), Math.max(0.013 * fl, 0.55 * k * mr), fw * redMax, spot, near, lA, tol, minOpen)
-                + blobs(dl, skin, Math.max(0.075 * fl, 3.2 * q * ml), lo, fw * darkMax, spot, near, lA, tol, minOpen, lv.darkCeil, crowd, lv.crowd);
-          if (lv.bright) found += blobs(db, skin, Math.max(0.085 * fl, 3.6 * q * mb), Math.max(0.055 * fl, 2.4 * q * mb), fw * Math.min(darkMax, 0.035), spot, near, lA, tol, minOpen);
+          found = 0;
+          if (opts.acne > 0) found += blobs(dr, skin, Math.max(0.022 * fl, k * mr) * kA, Math.max(0.013 * fl, 0.55 * k * mr) * kA, fw * redMax, spot, near, lA, tol, minOpen);
+          if (opts.freckles > 0 || opts.moles) found += blobs(dl, skin, Math.max(0.075 * fl, 3.2 * q * ml) * kF, lo * kF, fw * darkMax, spot, near, lA, tol, minOpen, darkCeil, crowd, lv.crowd);
+          if (lv.bright && opts.acne > 0) found += blobs(db, skin, Math.max(0.085 * fl, 3.6 * q * mb) * kA, Math.max(0.055 * fl, 2.4 * q * mb) * kA, fw * 0.035, spot, near, lA, tol, minOpen);
           hole = dilate(spot, Math.max(2, fw * lv.grow));
           let area = 0;
           for (let i = 0; i < NN; i++) { if (protect[i] || !baseSkin[i]) hole[i] = 0; area += hole[i]; }

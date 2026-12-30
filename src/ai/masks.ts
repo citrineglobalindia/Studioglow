@@ -11,6 +11,8 @@ const BROW_A = [70,63,105,66,107,55,65,52,53,46];
 const BROW_B = [300,293,334,296,336,285,295,282,283,276];
 const LIPS_OUT = [61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185];
 const NOSE_BASE = [98,97,2,326,327];
+const FOREHEAD = [162,21,54,103,67,109,10,338,297,332,284,251,389,300,293,334,296,336,8,107,66,105,63,70];
+const SMILE_A = [129,203,206,216,212], SMILE_B = [358,423,426,436,432];
 const LIPS_IN = [78,95,88,178,87,14,317,402,318,324,308,415,310,311,312,13,82,81,80,191];
 
 type Ctx = CanvasRenderingContext2D;
@@ -46,14 +48,16 @@ function drawMask(ctx: Ctx, m: Mask) {
 }
 
 /**
- * Region mask, RGBA: R skin, G inside of mouth (teeth), B eyes, A under-eye area.
+ * Region masks. `data`, RGBA: R skin, G inside of mouth (teeth), B eyes, A under-eye area.
+ * `data2`, RGBA: R lips, G forehead and between the brows, B crow's feet, A smile lines.
  * Edges are hard here; the renderer feathers them.
  */
-export function buildRegionMask(a: Analysis, aspect: number): { data: Uint8Array; w: number; h: number } {
+export function buildRegionMask(a: Analysis, aspect: number): { data: Uint8Array; data2: Uint8Array; w: number; h: number } {
   const long = 1024;
   const w = aspect >= 1 ? long : Math.max(16, Math.round(long * aspect));
   const h = aspect >= 1 ? Math.max(16, Math.round(long / aspect)) : long;
   const skin = layer(w, h), teeth = layer(w, h), eyes = layer(w, h), under = layer(w, h);
+  const lips = layer(w, h), brow = layer(w, h), crow = layer(w, h), smile = layer(w, h);
 
   if (a.skin) drawMask(skin, a.skin);
   else for (const f of a.faces) poly(skin, pick(f, OVAL), '#fff');
@@ -74,11 +78,24 @@ export function buildRegionMask(a: Analysis, aspect: number): { data: Uint8Array
       const bot = pick(f, lid).map(p => ({ x: p.x + ux * ew * 0.62, y: p.y + uy * ew * 0.62 })).reverse();
       poly(under, [...top, ...bot], '#fff', ew * 0.05);
     }
+    // lips without the mouth opening
+    poly(lips, pick(f, LIPS_OUT), '#fff'); poly(lips, pick(f, LIPS_IN), '#000');
+    // forehead down to between the brows
+    poly(brow, pick(f, FOREHEAD), '#fff');
+    // crow's feet: beside each outer eye corner
+    for (const [outer, inner] of [[33, 133], [263, 362]]) {
+      const cx = f[outer].x + (f[outer].x - f[inner].x) * 0.55, cy = f[outer].y + (f[outer].y - f[inner].y) * 0.55;
+      crow.fillStyle = '#fff'; crow.beginPath(); crow.ellipse(cx * w, cy * h, ew * 0.62, ew * 0.72, 0, 0, Math.PI * 2); crow.fill();
+    }
+    // smile lines: from the side of the nose down past the corner of the mouth
+    for (const fold of [SMILE_A, SMILE_B]) line(smile, pick(f, fold), '#fff', ew * 0.5);
   }
-  const out = new Uint8Array(w * h * 4);
-  const ch = [skin, teeth, eyes, under].map(c => c.getImageData(0, 0, w, h).data);
-  for (let i = 0; i < w * h; i++) for (let k = 0; k < 4; k++) out[i * 4 + k] = ch[k][i * 4];
-  return { data: out, w, h };
+  const pack = (layers: Ctx[]) => {
+    const out = new Uint8Array(w * h * 4), ch = layers.map(c => c.getImageData(0, 0, w, h).data);
+    for (let i = 0; i < w * h; i++) for (let k = 0; k < 4; k++) out[i * 4 + k] = ch[k][i * 4];
+    return out;
+  };
+  return { data: pack([skin, teeth, eyes, under]), data2: pack([lips, brow, crow, smile]), w, h };
 }
 
 export function maskToBytes(m: Mask): { data: Uint8Array; w: number; h: number } {

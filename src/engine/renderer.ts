@@ -37,6 +37,11 @@ const FS_GAUSS = HEAD + `uniform sampler2D u_tex; uniform vec2 u_step; uniform f
 void main(){ vec4 s=vec4(0.); float w=0.;
   for(int i=-10;i<=10;i++){ float x=float(i); float g=exp(-0.5*x*x/(u_sig*u_sig)); s+=texture(u_tex,v_uv+u_step*x)*g; w+=g; }
   o=s/w; }`;
+// Largest (u_dir>0) or smallest value along one axis. Max then min, each across and down, closes up narrow dark lines.
+const FS_MORPH = HEAD + `uniform sampler2D u_tex; uniform vec2 u_step; uniform float u_dir;
+void main(){ vec3 m=texture(u_tex,v_uv).rgb;
+  for(int i=-5;i<=5;i++){ vec3 c=texture(u_tex,v_uv+u_step*float(i)).rgb; m=u_dir>0. ? max(m,c) : min(m,c); }
+  o=vec4(m,1.); }`;
 const FS_BILAT = HEAD + `uniform sampler2D u_tex; uniform vec2 u_step; uniform float u_sig; uniform float u_rs;
 void main(){ vec3 c0=texture(u_tex,v_uv).rgb; vec3 s=vec3(0.); float w=0.;
   for(int i=-10;i<=10;i++){ float x=float(i); vec3 c=texture(u_tex,v_uv+u_step*x).rgb; vec3 dd=c-c0;
@@ -47,8 +52,9 @@ const FS_PREMASK = HEAD + WARP + `uniform sampler2D u_tex; uniform sampler2D u_m
 void main(){ vec3 c=texture(u_tex,v_uv).rgb; float m=texture(u_mask,warpUV(v_uv)).r; m=mix(m,1.0-m,u_invert); o=vec4(c*m,m); }`;
 
 const FS_MAIN = HEAD + WARP + `
-uniform sampler2D u_a; uniform sampler2D u_s; uniform sampler2D u_b; uniform sampler2D u_l; uniform sampler2D u_l3; uniform sampler2D u_mask; uniform sampler2D u_open;
-uniform float u_even; uniform float u_clean;
+uniform sampler2D u_a; uniform sampler2D u_s; uniform sampler2D u_b; uniform sampler2D u_l; uniform sampler2D u_l3; uniform sampler2D u_lw; uniform sampler2D u_mask; uniform sampler2D u_mask2; uniform sampler2D u_open;
+uniform float u_even; uniform float u_clean; uniform float u_hasOpen;
+uniform float u_shine,u_bags,u_lips,u_kf,u_kc,u_ks;
 uniform float u_hasSkin; uniform float u_hasMask;
 uniform float u_smooth,u_tex,u_blem,u_dc,u_teeth,u_eyes,u_sharp;
 uniform float u_expo,u_contrast,u_high,u_shad,u_sat,u_vib; uniform vec3 u_wb;
@@ -67,29 +73,60 @@ vec3 grade(vec3 c){
 }
 void main(){
   vec3 A=texture(u_a,v_uv).rgb; vec3 S=texture(u_s,v_uv).rgb; vec3 fine=A-S;
-  vec4 M=u_hasMask>0.5 ? texture(u_mask,warpUV(v_uv)) : vec4(0.);
+  vec2 muv=warpUV(v_uv);
+  vec4 M=u_hasMask>0.5 ? texture(u_mask,muv) : vec4(0.);
+  vec4 M2=u_hasMask>0.5 ? texture(u_mask2,muv) : vec4(0.);
+  float open=u_hasOpen>0.5 ? texture(u_open,muv).a : 1.; // 1 on open skin, 0 on beard, hairline and edges
   vec3 res=A;
   if(u_hasSkin>0.5){
     vec3 B=texture(u_b,v_uv).rgb; vec4 Lr=texture(u_l,v_uv);
     vec3 Ln=Lr.rgb/max(Lr.a,1e-3); float lc=smoothstep(0.3,0.75,Lr.a);
     vec3 base=mix(A,B+fine*u_tex,u_smooth);
     if(u_clean>0.){ // what the mark removal left behind: flatten the blemish-sized band on open skin, keep pores
-      float op=texture(u_open,warpUV(v_uv)).a*u_clean*lc;
+      float op=open*u_clean*lc;
       base=mix(base,mix(B,Ln,0.28)+fine*max(u_tex,0.85),op);
     }
     // spots: darker or redder than the surrounding skin tone
     float dl=lum(B)-lum(Ln); float dr=(B.r-B.g)-(Ln.r-Ln.g);
     float spot=clamp(smoothstep(0.012,0.06,-dl)+smoothstep(0.012,0.05,dr),0.,1.)*lc*u_blem;
     base=mix(base,Ln+fine*min(u_tex,0.7),spot);
-    if(u_even>0.){ // pull patchy redness back to the face's broad skin tone
-      vec4 a3=texture(u_l3,v_uv); vec3 n3=a3.rgb/max(a3.a,1e-3);
-      float ex=max((base.r-base.g)-(n3.r-n3.g),0.)*u_even*smoothstep(0.15,0.5,a3.a);
-      base.r-=ex*0.8; base.g+=ex*0.12;
-      float dl2=lum(n3)-lum(base); base+=clamp(dl2,-0.04,0.04)*0.35*u_even;
+    if(u_even>0.||u_shine>0.){
+      vec4 a3=texture(u_l3,v_uv); vec3 n3=a3.rgb/max(a3.a,1e-3); float c3=smoothstep(0.15,0.5,a3.a);
+      if(u_shine>0.){
+        // Shine is light bouncing straight off oily skin: brighter than the skin around it and washed out towards
+        // white. Both have to be true, so plain lighting across the face (bright but still skin coloured) is kept.
+        float lb=max(lum(base),1e-3), l3=max(lum(n3),0.05); float ex=max(lb-l3,0.);
+        float sb=(max(base.r,max(base.g,base.b))-min(base.r,min(base.g,base.b)))/max(max(base.r,max(base.g,base.b)),1e-3);
+        float s3=(max(n3.r,max(n3.g,n3.b))-min(n3.r,min(n3.g,n3.b)))/max(max(n3.r,max(n3.g,n3.b)),1e-3);
+        float h=smoothstep(0.,0.4,ex/l3)*smoothstep(-0.1,0.3,(s3-sb)/max(s3,0.05))*u_shine*c3;
+        base=mix(base/lb,n3/l3,0.55*h)*(lb-ex*0.5*h);
+      }
+      if(u_even>0.){ // pull patchy redness back to the face's broad skin tone
+        float ex=max((base.r-base.g)-(n3.r-n3.g),0.)*u_even*c3;
+        base.r-=ex*0.8; base.g+=ex*0.12;
+        float dl2=lum(n3)-lum(base); base+=clamp(dl2,-0.04,0.04)*0.35*u_even;
+      }
+    }
+    float wk=min(M2.g*u_kf+M2.b*u_kc+M2.a*u_ks,1.);
+    if(wk>0.){
+      // A wrinkle is a narrow dark line. u_lw is the skin with such lines closed up, so the gap between it and the
+      // skin is the line itself; where a line is found, the sharp dark core left in the fine detail is lifted too.
+      vec3 Cw=texture(u_lw,v_uv).rgb; float lcw=max(lum(Cw),0.03), ls=max(lum(S),0.03), lb=max(lum(base),0.03);
+      float d=max(lcw-ls,0.);
+      // a wrinkle keeps the colour of skin and is only somewhat darker; a bindi, a red spot or a hair is neither
+      float same=1.-smoothstep(0.05,0.12,length(S/ls-Cw/lcw));
+      float mild=1.-smoothstep(0.34,0.46,d/lcw);
+      mild*=1.-smoothstep(0.10,0.22,length(Cw-Ln)); // beside a glasses frame the closed-up picture is the frame, not skin
+      float core=max(ls-lum(A),0.)*smoothstep(0.004,0.03,d);
+      base*=1.+(d*1.1+core)/lb*wk*same*mild;
     }
     res=mix(A,base,M.r);
-    float uc=M.a*u_dc*lc;
+    // anything far from the local skin tone under the eye is not skin (a glasses rim, lashes): leave it alone
+    float rim=1.-smoothstep(0.07,0.16,length(S-Ln));
+    float uc=M.a*u_dc*lc*rim;
     res=mix(res,Ln+fine,0.5*uc)+uc*vec3(0.036,0.028,0.022);
+    res=mix(res,Ln+fine,0.8*M.a*u_bags*lc*rim); // eye bags: flatten the puffed band under the eye
+    res=mix(res,B+fine*0.3,0.85*M2.r*u_lips); // lips: smooth creases and flakes, keep their colour and outline
   }
   // teeth: only bright, low-saturation pixels inside the mouth
   float l=lum(res); float mx=max(res.r,max(res.g,res.b)); float mn=min(res.r,min(res.g,res.b));
@@ -129,6 +166,7 @@ export class Renderer {
   private float: boolean;
   private src: Tex | null = null;
   private mask: Tex | null = null;      // feathered region mask
+  private mask2: Tex | null = null;     // feathered lips / forehead / crow's feet / smile lines
   private matte: Tex | null = null;
   private bgImg: Tex | null = null;
   private heal: Tex | null = null;
@@ -141,7 +179,7 @@ export class Renderer {
     this.gl = gl;
     this.float = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
     this.maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
-    const sources: Record<string, string> = { copy: FS_COPY, warp: FS_WARP, gauss: FS_GAUSS, bilat: FS_BILAT, premask: FS_PREMASK, main: FS_MAIN, bg: FS_BG };
+    const sources: Record<string, string> = { copy: FS_COPY, warp: FS_WARP, gauss: FS_GAUSS, bilat: FS_BILAT, morph: FS_MORPH, premask: FS_PREMASK, main: FS_MAIN, bg: FS_BG };
     for (const k in sources) this.progs[k] = this.compile(sources[k]);
     const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -210,6 +248,19 @@ export class Renderer {
   }
 
   /** Separable blur of `src` with standard deviation `sigma` (in src pixels), done at a reduced size when sigma is large. */
+  /** The picture with dark lines narrower than about twice `radius` pixels filled in from the skin beside them. */
+  private closeLines(name: string, src: WebGLTexture, sw: number, sh: number, radius: number): Target {
+    const scale = Math.min(1, 5 / Math.max(radius, 0.01));
+    const w = Math.max(8, sw * scale), h = Math.max(8, sh * scale), stepPx = Math.max(0.2, radius * scale / 5);
+    const a = this.target(name + ':a', w, h, true), b = this.target(name + ':b', w, h, true);
+    this.pass('copy', a, { u_tex: src });
+    const run = (dst: Target, inp: WebGLTexture, dx: number, dy: number, dir: number) => this.pass('morph', dst, { u_tex: inp }, u => {
+      this.gl.uniform2f(u.u_step ?? null, dx * stepPx / dst.w, dy * stepPx / dst.h); this.gl.uniform1f(u.u_dir ?? null, dir);
+    });
+    run(b, a.tex, 1, 0, 1); run(a, b.tex, 0, 1, 1); run(b, a.tex, 1, 0, -1); run(a, b.tex, 0, 1, -1);
+    return this.blur(name, a.tex, a.w, a.h, 1.2, true);
+  }
+
   private blur(name: string, src: WebGLTexture, sw: number, sh: number, sigma: number, float: boolean, bilateral = 0): Target {
     const scale = Math.min(1, 3.5 / Math.max(sigma, 0.01));
     const w = Math.max(8, sw * scale), h = Math.max(8, sh * scale), sg = Math.max(0.6, sigma * scale);
@@ -242,9 +293,8 @@ export class Renderer {
     return { tex, w: d.w, h: d.h };
   }
 
-  setMask(d: { data: Uint8Array; w: number; h: number } | null) {
-    if (this.mask) { this.gl.deleteTexture(this.mask.tex); this.mask = null; }
-    if (!d) return;
+  /** Uploads a hard-edged mask and returns a feathered copy. */
+  private feather(d: { data: Uint8Array; w: number; h: number }): Tex {
     const raw = this.rawTex(null, d);
     const b = this.blur('maskblur', raw.tex, d.w, d.h, 4.5, false);
     // keep a private copy so later blurs can reuse the scratch targets
@@ -253,7 +303,14 @@ export class Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, b.fbo); gl.bindTexture(gl.TEXTURE_2D, keep);
     gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, b.w, b.h);
     gl.deleteTexture(raw.tex); this.drop('maskblur'); this.drop('maskblur:h');
-    this.mask = { tex: keep, w: b.w, h: b.h };
+    return { tex: keep, w: b.w, h: b.h };
+  }
+  setMask(d: { data: Uint8Array; data2?: Uint8Array; w: number; h: number } | null) {
+    if (this.mask) { this.gl.deleteTexture(this.mask.tex); this.mask = null; }
+    if (this.mask2) { this.gl.deleteTexture(this.mask2.tex); this.mask2 = null; }
+    if (!d) return;
+    this.mask = this.feather(d);
+    if (d.data2) this.mask2 = this.feather({ data: d.data2, w: d.w, h: d.h });
   }
   setMatte(d: { data: Uint8Array; w: number; h: number } | null) {
     if (!d) { if (this.matte) this.gl.deleteTexture(this.matte.tex); this.matte = null; return; }
@@ -288,12 +345,13 @@ export class Renderer {
     const W = src.w, H = src.h, aspect = W / H;
     if (before) { this.pass('copy', null, { u_tex: src.tex }); return; }
     const v = (k: keyof Settings) => (s[k] as number) / 100;
+    const ms = v('master'), vs = (k: keyof Settings) => v(k) * ms; // overall strength scales every skin retouch
     const fs = (faceFrac > 0 ? faceFrac * W : 0.22 * Math.min(W, H)); // face width in pixels
     const mask = this.mask?.tex ?? this.black;
 
     // 1. face shape
     let A = src.tex;
-    const healAmt = this.heal ? 1 : 0;
+    const healAmt = this.heal ? ms : 0;
     if (warps.n > 0 || healAmt > 0) {
       const t = this.target('A', W, H);
       this.pass('warp', t, { u_tex: src.tex, u_heal: this.heal?.tex ?? this.black }, u => { this.warpUniforms(u, warps, aspect); gl.uniform1f(u.u_healAmt ?? null, healAmt); });
@@ -301,27 +359,31 @@ export class Renderer {
     }
     // 2. frequency layers
     const S = this.blur('S', A, W, H, Math.max(1.2, fs * 0.0045), false).tex;
-    const needSkin = !!this.mask && (s.smooth > 0 || s.darkCircles > 0 || s.evenTone > 0 || (clean > 0 && !!this.heal));
-    let B = this.black, L = this.black, L3 = this.black;
+    const wrinkles = s.foreheadWrinkles > 0 || s.crowsFeet > 0 || s.smileLines > 0;
+    const needSkin = !!this.mask && ms > 0 && (s.smooth > 0 || s.darkCircles > 0 || s.evenTone > 0 || s.shine > 0 || s.eyeBags > 0 || s.lipLines > 0 || wrinkles || (clean > 0 && !!this.heal));
+    let B = this.black, L = this.black, L3 = this.black, Lw = this.black;
     if (needSkin) {
       B = this.blur('B', A, W, H, fs * 0.02, true, 0.075).tex;
       const pm = this.target('pm', W / 2, H / 2, true);
       this.pass('premask', pm, { u_tex: A, u_mask: mask }, u => { this.warpUniforms(u, warps, aspect); gl.uniform1f(u.u_invert ?? null, 0); });
       L = this.blur('L', pm.tex, pm.w, pm.h, fs * 0.04 / 2, true).tex;
-      if (s.evenTone > 0) L3 = this.blur('L3', pm.tex, pm.w, pm.h, fs * 0.2 / 2, true).tex;
+      if (s.evenTone > 0 || s.shine > 0) L3 = this.blur('L3', pm.tex, pm.w, pm.h, fs * 0.2 / 2, true).tex;
+      if (wrinkles) Lw = this.closeLines('Lw', S, W, H, fs * 0.014).tex;
     }
     // 3. retouch + colour
     const useBg = s.bgMode !== 'none' && !!this.matte && (s.bgMode !== 'image' || !!this.bgImg);
     const C = useBg ? this.target('C', W, H) : null;
     const t = v('temp'), ti = v('tint');
-    this.pass('main', C, { u_a: A, u_s: S, u_b: B, u_l: L, u_l3: L3, u_mask: mask, u_open: this.heal?.tex ?? this.black }, u => {
-      gl.uniform1f(u.u_clean ?? null, this.heal ? clean : 0);
-      gl.uniform1f(u.u_even ?? null, v('evenTone'));
+    this.pass('main', C, { u_a: A, u_s: S, u_b: B, u_l: L, u_l3: L3, u_lw: Lw, u_mask: mask, u_mask2: this.mask2?.tex ?? this.black, u_open: this.heal?.tex ?? this.black }, u => {
+      gl.uniform1f(u.u_clean ?? null, this.heal ? clean * ms : 0); gl.uniform1f(u.u_hasOpen ?? null, this.heal ? 1 : 0);
+      gl.uniform1f(u.u_shine ?? null, vs('shine')); gl.uniform1f(u.u_bags ?? null, vs('eyeBags')); gl.uniform1f(u.u_lips ?? null, vs('lipLines'));
+      gl.uniform1f(u.u_kf ?? null, vs('foreheadWrinkles')); gl.uniform1f(u.u_kc ?? null, vs('crowsFeet')); gl.uniform1f(u.u_ks ?? null, vs('smileLines'));
+      gl.uniform1f(u.u_even ?? null, vs('evenTone'));
       this.warpUniforms(u, warps, aspect);
       gl.uniform1f(u.u_hasSkin ?? null, needSkin ? 1 : 0); gl.uniform1f(u.u_hasMask ?? null, this.mask ? 1 : 0);
-      gl.uniform1f(u.u_smooth ?? null, v('smooth')); gl.uniform1f(u.u_tex ?? null, v('texture'));
-      gl.uniform1f(u.u_blem ?? null, 0); gl.uniform1f(u.u_dc ?? null, v('darkCircles'));
-      gl.uniform1f(u.u_teeth ?? null, v('teeth')); gl.uniform1f(u.u_eyes ?? null, v('eyes')); gl.uniform1f(u.u_sharp ?? null, v('sharpen'));
+      gl.uniform1f(u.u_smooth ?? null, vs('smooth')); gl.uniform1f(u.u_tex ?? null, v('texture'));
+      gl.uniform1f(u.u_blem ?? null, 0); gl.uniform1f(u.u_dc ?? null, vs('darkCircles'));
+      gl.uniform1f(u.u_teeth ?? null, vs('teeth')); gl.uniform1f(u.u_eyes ?? null, vs('eyes')); gl.uniform1f(u.u_sharp ?? null, v('sharpen'));
       gl.uniform1f(u.u_expo ?? null, Math.pow(2, v('exposure') * 1.5)); gl.uniform1f(u.u_contrast ?? null, v('contrast'));
       gl.uniform1f(u.u_high ?? null, v('highlights')); gl.uniform1f(u.u_shad ?? null, v('shadows'));
       gl.uniform1f(u.u_sat ?? null, v('saturation')); gl.uniform1f(u.u_vib ?? null, v('vibrance'));

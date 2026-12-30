@@ -27,6 +27,22 @@ HEIC photos are decoded in the browser with `heic-to` (libheif, LGPL-3.0), loade
 
 The site must be served with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` (see `vercel.json`) so background matting can use several threads.
 
+### Portrait retouching controls
+
+- **Blemish removal**: the Off / Normal / Medium / Deep level, plus *Freckles and dark dots* and *Acne and red marks*
+  sliders (how obvious that kind of mark must be before it is touched; 0 leaves it alone), *Remove moles* (also takes
+  large and very dark marks) and *Protect beard and stubble*. Each combination is computed once per photo and cached.
+- **Face refinement**: *Overall strength* scales every skin retouch. *Reduce face shine* lowers skin that is both
+  brighter than the face's broad tone and washed out towards white, so ordinary lighting is kept. *Eye bags* and
+  *Dark circles* work in the under-eye band and skip anything far from the local skin tone (glasses rims, lashes).
+  *Lip lines and flakes* smooths inside the lip outline with the edge-keeping layer.
+- **Facial wrinkles** (forehead and frown, crow's feet, smile lines): the skin is "closed" (largest value, then
+  smallest, over a window of about 1.4% of the face width), which fills narrow dark lines; the gap between that and
+  the skin is the line, and it is lifted. Lines that differ in colour from skin, are much darker than it, or sit by a
+  glasses frame are left alone. Regions come from a second landmark mask (`data2` in `buildRegionMask`).
+
+Not built: per-person and age/gender groups, glasses glare removal, nostril clean-up, double chin.
+
 ## Deploy
 
 Pushes to `main` deploy automatically to https://studioshark-retouch.vercel.app through the connected Vercel project.

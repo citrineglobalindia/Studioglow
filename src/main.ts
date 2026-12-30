@@ -103,7 +103,7 @@ function describe() {
   if (!current) { statusEl.textContent = ''; return; }
   const a = current.analysis, n = a?.faces.length ?? 0;
   const size = current.w ? `${current.w} × ${current.h}` : '';
-  const h = a?.heals[current.settings.marks];
+  const h = current.settings.marks === 'off' ? null : a?.heals[healKey(current.settings)];
   const picks = current.manual?.undo.length ?? 0;
   const healed = [h ? `${h.spots} mark${h.spots === 1 ? '' : 's'} removed` : '', picks ? `${picks} picked by hand` : ''].filter(Boolean).join(' + ');
   statusEl.textContent = [current.name, size, a ? (n === 0 ? 'no face found' : n === 1 ? '1 face' : `${n} faces`) : '', healed].filter(Boolean).join(', ');
@@ -122,11 +122,15 @@ async function ensureMatte(seq: number) {
   if (p.analysis.matte && current === p) renderer.setMatte(maskToBytes(p.analysis.matte));
 }
 
+/** Mark removal is computed once per combination of these choices and kept for the photo. */
+const step = (v: number) => Math.round(v / 25) * 25;
+const healKey = (s: Settings) => `${s.marks}|${step(s.freckles)}|${step(s.acne)}|${s.moles ? 1 : 0}|${s.beardProtect ? 1 : 0}`;
+const autoHeal = (p: Photo) => p.analysis?.heals[healKey(p.settings)];
+
 /** Sends the automatic result plus any hand-picked removals to the renderer. */
 function applyHeal() {
   const p = current; if (!p || !renderer) return;
-  const auto = p.settings.marks === 'off' ? null : p.analysis?.heals[p.settings.marks];
-  renderer.setHeal(combineHeal(auto, p.manual)); describe(); schedule();
+  renderer.setHeal(combineHeal(autoHeal(p), p.manual)); describe(); schedule();
 }
 
 /** One brush stroke: the user paints over a mark and only that area is refilled. */
@@ -144,9 +148,8 @@ function startPick(e: PointerEvent) {
     healing = true; busy('Removing the mark…');
     try {
       await new Promise(r => setTimeout(r, 20));
-      const auto = p.settings.marks === 'off' ? null : p.analysis?.heals[p.settings.marks];
       p.manual ??= newManual(preview!.width, preview!.height);
-      healStroke(preview!, combineHeal(auto, p.manual), p.manual, pts, radius);
+      healStroke(preview!, combineHeal(autoHeal(p), p.manual), p.manual, pts, radius);
     } catch (err) { fail('Could not remove that mark', err); }
     finally { healing = false; pc.clearRect(0, 0, paint.width, paint.height); busy(null); }
     if (current === p) { applyHeal(); syncControls(); renderFrames(); }
@@ -154,19 +157,20 @@ function startPick(e: PointerEvent) {
   view.addEventListener('pointermove', move); view.addEventListener('pointerup', up); view.addEventListener('pointercancel', up);
 }
 
-/** Runs face mark removal for the current photo at the chosen level; each level is computed once per photo. */
+/** Runs face mark removal for the current photo; each combination of choices is computed once per photo. */
 async function ensureHeal(seq: number) {
   const p = current; if (!p || !p.analysis || !preview || !renderer || !region || healing) return;
-  const level = p.settings.marks;
-  if (level === 'off') { applyHeal(); return; }
-  if (p.analysis.heals[level] === undefined) {
-    healing = true; busy('Removing face marks…');
-    try { await new Promise(r => setTimeout(r, 30)); p.analysis.heals[level] = await computeHeal(preview, p.analysis, region, level as MarkLevel, busy); }
-    catch (e) { console.warn('mark removal failed', e); p.analysis.heals[level] = null; }
+  const s = p.settings, key = healKey(s);
+  if (p.analysis.heals[key] === undefined) {
+    healing = true; if (s.marks !== 'off') busy('Removing face marks…');
+    try {
+      await new Promise(r => setTimeout(r, 30));
+      p.analysis.heals[key] = await computeHeal(preview, p.analysis, region, s.marks as MarkLevel | 'off', { freckles: step(s.freckles) / 100, acne: step(s.acne) / 100, moles: s.moles, beard: s.beardProtect }, busy);
+    } catch (e) { console.warn('mark removal failed', e); p.analysis.heals[key] = null; }
     finally { healing = false; }
     if (seq !== selectSeq) return;
     busy(null);
-    if (current === p && p.settings.marks !== level) { void ensureHeal(seq); return; } // level changed while working
+    if (current === p && healKey(p.settings) !== key) { void ensureHeal(seq); return; } // choices changed while working
   }
   if (current === p) applyHeal();
 }
@@ -345,6 +349,13 @@ function buildPanel() {
         controls.push(() => { b.setAttribute('aria-pressed', String((current?.settings.marks ?? 'off') === m)); b.disabled = !current; });
         segM.append(b);
       }
+      const toggle = (key: 'moles' | 'beardProtect', label: string) => {
+        const id = `t-${key}`, box = el('input', { type: 'checkbox', id });
+        box.onchange = () => { if (!current) return; current.settings[key] = box.checked; changed(); };
+        controls.push(() => { box.checked = current?.settings[key] ?? DEFAULTS[key]; box.disabled = !current; });
+        return el('label', { className: 'switch', htmlFor: id }, el('span', { textContent: label }), box, el('i'));
+      };
+      kids.push(toggle('moles', 'Remove moles'), toggle('beardProtect', 'Protect beard and stubble'));
       // hand-picked removal
       const pickBtn = el('button', { className: 'btn small', textContent: 'Pick marks by hand' });
       const undoBtn = el('button', { className: 'btn small', textContent: 'Undo pick' });
@@ -364,7 +375,7 @@ function buildPanel() {
         undoBtn.disabled = clearBtn.disabled = !n; sizeRow.hidden = pickNote.hidden = !picking;
       });
       kids.unshift(el('div', { className: 'field' }, el('span', { className: 'field-label', textContent: 'Remove face marks' }), segM,
-        el('p', { className: 'note', textContent: 'Normal clears obvious spots, Medium adds fainter ones, Deep clears every dot it can find and evens what is left. Beard, hairline, ears, lips, a bindi and the shape of the nose are left untouched.' }),
+        el('p', { className: 'note', textContent: 'Normal clears obvious spots, Medium adds fainter ones, Deep clears every dot it can find and evens what is left. Hairline, ears, lips, a bindi and the shape of the nose are left untouched.' }),
         el('div', { className: 'actions' }, pickBtn, undoBtn, clearBtn), sizeRow, pickNote));
     }
     if (g.id === 'face') {
@@ -372,7 +383,7 @@ function buildPanel() {
       controls.push(() => { const none = !!current?.analysis && current.analysis.faces.length === 0; note.hidden = !none; note.textContent = none ? 'No face was found in this photo, so face shape, teeth, eyes and dark circles have no effect here.' : ''; });
       kids.unshift(note);
     }
-    panel.append(group(g.title, g.id !== 'colour', ...kids));
+    panel.append(group(g.title, g.id === 'skin' || g.id === 'refine', ...kids));
   }
 
   // background
@@ -427,10 +438,11 @@ async function renderFull(p: Photo): Promise<{ blob: Blob; name: string }> {
   const a = p.analysis, s = p.settings;
   if (s.bgMode !== 'none' && !a.matte) { try { a.matte = await computeMatte(getSmall()); } catch { a.matte = a.person; } }
   const reg = buildRegionMask(a, aspect);
-  if (s.marks !== 'off' && a.heals[s.marks] === undefined) { try { a.heals[s.marks] = await computeHeal(getSmall(), a, reg, s.marks); } catch { a.heals[s.marks] = null; } }
+  const hk = healKey(s);
+  if (a.heals[hk] === undefined) { try { a.heals[hk] = await computeHeal(getSmall(), a, reg, s.marks as MarkLevel | 'off', { freckles: step(s.freckles) / 100, acne: step(s.acne) / 100, moles: s.moles, beard: s.beardProtect }); } catch { a.heals[hk] = null; } }
   exportR.setImage(full, full.width, full.height);
   exportR.setMask(reg);
-  exportR.setHeal(combineHeal(s.marks !== 'off' ? a.heals[s.marks] : null, p.manual));
+  exportR.setHeal(combineHeal(a.heals[hk], p.manual));
   exportR.setMatte(s.bgMode !== 'none' && a.matte ? maskToBytes(a.matte) : null);
   exportR.setBackgroundImage(bgImage, bgImage?.width, bgImage?.height);
   exportR.render({ settings: s, warps: buildWarps(a.faces, s, aspect), faceFrac: faceScale(a.faces), clean: cleanAmount(s.marks) });
