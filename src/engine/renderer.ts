@@ -75,7 +75,7 @@ void main(){
     vec3 base=mix(A,B+fine*u_tex,u_smooth);
     if(u_clean>0.){ // what the mark removal left behind: flatten the blemish-sized band on open skin, keep pores
       float op=texture(u_open,warpUV(v_uv)).a*u_clean*lc;
-      base=mix(base,mix(B,Ln,0.4)+fine*max(u_tex,0.85),op);
+      base=mix(base,mix(B,Ln,0.28)+fine*max(u_tex,0.85),op);
     }
     // spots: darker or redder than the surrounding skin tone
     float dl=lum(B)-lum(Ln); float dr=(B.r-B.g)-(Ln.r-Ln.g);

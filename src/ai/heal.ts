@@ -404,10 +404,10 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
 
     { // open-skin map for this face, softened, into the alpha channel
       const of = new Float32Array(NN); for (let i = 0; i < NN; i++) of[i] = faceSkin[i] && !faceProtect[i] ? 1 : 0;
-      const ob = box(box(of, N, N, 4), N, N, 4);
+      const ob = box(box(of, N, N, 9), N, N, 9); // wide, soft edge so the clean-up never ends in a visible line
       for (let y = 0; y < r.h; y++) { const fy = Math.min(N - 1, ((y + 0.5) / r.h * N) | 0); for (let x = 0; x < r.w; x++) {
         const fx = Math.min(N - 1, ((x + 0.5) / r.w * N) | 0), o = ((r.y + y) * W + r.x + x) * 4 + 3;
-        heal[o] = Math.max(heal[o], Math.round(Math.min(1, Math.max(0, (ob[fy * N + fx] - 0.5) * 2.4)) * 255));
+        heal[o] = Math.max(heal[o], Math.round(Math.min(1, Math.max(0, (ob[fy * N + fx] - 0.55) * 2.2)) * 255));
       } }
     }
     // ---- tiles: a large face is worked at full preview resolution so small marks are not lost ----
