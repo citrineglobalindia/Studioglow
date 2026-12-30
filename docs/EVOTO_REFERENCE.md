@@ -103,4 +103,16 @@ cannot do yet are shown greyed out. Added in this pass: Skin softening, Cheekbon
 removal, Eye white enhance, Red eye removal. Left / right split sliders, style thumbnails (Smile generation,
 Catchlights, Makeup suite) and everything under Hair, Hands, Full body reshape, Feet and AI Lab are greyed out.
 
-Still to do: a side-by-side check of each working control against Evoto's result on the same photo.
+## Side-by-side checks against Evoto
+
+Same photo in both apps, Evoto's 3000 px trial preview against StudioShark's preview.
+
+| Date | Photo | Control (Evoto value) | Evoto | StudioShark | Status |
+|---|---|---|---|---|---|
+| 30 Dec 2026 | DSC09976.ARW, bride | Freckles & Acne (98) | No visible change on made-up skin | No visible change | Matches |
+| 30 Dec 2026 | DSC09976.ARW, bride | Face Mole Removal (on) | Removes the mole beside the mouth; also fades the bindi | Keeps the bindi (intended); does **not** remove that mole, which sits at the edge of the face where marks are not yet searched | Open |
+| 30 Dec 2026 | DSC09976.ARW, bride | Reduce Face Shine (98) | Forehead, nose and cheek highlights clearly lower, skin colour kept | Retuned stronger after this check; close on the forehead, slightly greyer on the nose | Close |
+| 30 Dec 2026 | DSC09976.ARW, bride | Dark Circles (98), Eye Bags (93) | Subtle | Subtle | Close |
+| 30 Dec 2026 | DSC09976.ARW | RAW rendering | Lighter, more neutral | Darker and pinker (LibRaw defaults) | Open |
+
+Still to check: every wrinkle slider, Skin retouching, Facial reshape, Teeth, Eyes, Makeup.

@@ -97,7 +97,7 @@ function mad(d: Float32Array, skin: Uint8Array): number {
  * is no longer than maxLen, is not a long thin line, does not exceed `ceil` (holes such as nostrils
  * and ear canals are far darker than any mark), and its surroundings are not protected.
  */
-function blobs(d: Float32Array, skin: Uint8Array, hi: number, lo: number, maxLen: number, out: Uint8Array, near: Float32Array, ring: Float32Array, ringTol: number, minOpen: number, ceil = Infinity, crowd?: Float32Array, crowdMax = 0.16): number {
+function blobs(d: Float32Array, skin: Uint8Array, hi: number, lo: number, maxLen: number, out: Uint8Array, near: Float32Array, ring: Float32Array, ringTol: number, minOpen: number, ceil = Infinity, crowd?: Float32Array, crowdMax = 0.16, nearMax = 0.02): number {
   const seen = new Uint8Array(NN), stack = new Int32Array(NN), comp = new Int32Array(NN);
   let kept = 0;
   for (let start = 0; start < NN; start++) {
@@ -119,7 +119,7 @@ function blobs(d: Float32Array, skin: Uint8Array, hi: number, lo: number, maxLen
     if (peak <= hi || peak > ceil || n < 4 || L > maxLen || (L > 0.45 * maxLen && L > 3 * S)) continue;
     let pn = 0, cr = 0;
     for (let k = 0; k < n; k++) { pn += near[comp[k]]; if (crowd) cr += crowd[comp[k]]; }
-    if (pn / n > 0.02 || cr / n > crowdMax) continue; // next to something protected, or part of a crowded texture
+    if (pn / n > nearMax || cr / n > crowdMax) continue; // next to something protected, or part of a crowded texture
     // island test: a mark sits in the middle of even, open skin. Anything bordering a lip, beard, nostril,
     // ear fold or the edge of the face has an uneven or incomplete surround and is left alone.
     const m = Math.max(3, Math.round(0.5 * L));
@@ -310,7 +310,7 @@ function sampleMask(m: Mask, u: number, v: number): number {
  * by darkness and from the segmenter), strong shape edges (ear folds, nose and jaw contours, glasses),
  * and lip-coloured areas on faces that have no landmarks to locate the lips.
  */
-function protectMap(lum: Float32Array, rgRaw: Float32Array, baseSkin: Uint8Array, hairSeg: Uint8Array, fw: number, landmarks: boolean, beard: boolean): Uint8Array {
+function protectMap(lum: Float32Array, rgRaw: Float32Array, baseSkin: Uint8Array, hairSeg: Uint8Array, fw: number, landmarks: boolean, beard: boolean, moles = false): Uint8Array {
   const lumBroad = gauss(lum, fw * 0.03);
   // fine texture energy: pores are faint, hair is strong
   const lumFine = gauss(lum, Math.max(1, fw * 0.004)), e = new Float32Array(NN);
@@ -327,17 +327,37 @@ function protectMap(lum: Float32Array, rgRaw: Float32Array, baseSkin: Uint8Array
   }
   const gB = gauss(g, fw * 0.018), gThr = landmarks ? Infinity : 4.2; // with landmarks the outline, eyes, brows, lips and nostrils are already exact
   const rgBroad = gauss(rgRaw, fw * 0.05), rgRef = percentile(rgRaw, baseSkin, 0.5);
-  const p = new Uint8Array(NN);
+  const p = new Uint8Array(NN), hy = new Uint8Array(NN);
   const parts = (globalThis as { __HEAL_PARTS?: Uint8Array[] }).__HEAL_PARTS, part = parts ? new Uint8Array(NN) : null;
   for (let i = 0; i < NN; i++) {
     // hair is textured AND darker than the skin; very strong texture counts on its own (grey beard, stray strands)
     const hairy = beard && ((T[i] > tThr && lumBroad[i] < DARK * lRef) || T[i] > STRONG * tThr || (lumBroad[i] < 0.5 * lRef && T[i] > 0.6 * tThr));
     const lippy = !landmarks && rgBroad[i] - rgRef > 0.1;
     const edgy = gB[i] > gThr;
-    p[i] = hairy || hairSeg[i] || edgy || lippy ? 1 : 0;
+    p[i] = hairy || hairSeg[i] || edgy || lippy ? 1 : 0; hy[i] = hairy && !hairSeg[i] && !edgy && !lippy ? 1 : 0;
     if (part) part[i] = (hairy ? 1 : 0) | (edgy ? 2 : 0) | (hairSeg[i] ? 4 : 0) | (lippy ? 8 : 0);
   }
   if (parts && part) parts.push(part);
+  if (moles) {
+    // One dark mole on clear skin reads as "texture" just like hair does. With mole removal on, a small patch of
+    // texture standing on its own (not joined to hair, beard or an edge) is given back to the skin so the mole can be found.
+    const seen = new Uint8Array(NN), stack = new Int32Array(NN), comp = new Int32Array(NN), maxSide = 0.16 * fw;
+    for (let s0 = 0; s0 < NN; s0++) {
+      if (seen[s0] || !hy[s0]) continue;
+      let sp = 0, n = 0, x0 = N, x1 = 0, y0 = N, y1 = 0, joined = false;
+      stack[sp++] = s0; seen[s0] = 1;
+      while (sp) {
+        const i = stack[--sp]; comp[n++] = i; const x = i % N, y = (i / N) | 0;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (const j of [i - 1, i + 1, i - N, i + N]) {
+          if (j < 0 || j >= NN || (j === i - 1 && x === 0) || (j === i + 1 && x === N - 1)) continue;
+          if (p[j] && !hy[j]) joined = true;
+          if (hy[j] && !seen[j]) { seen[j] = 1; stack[sp++] = j; }
+        }
+      }
+      if (!joined && x1 - x0 < maxSide && y1 - y0 < maxSide && x0 > 0 && y0 > 0 && x1 < N - 1 && y1 < N - 1) for (let k = 0; k < n; k++) p[comp[k]] = 0;
+    }
+  }
   return dilate(p, fw * 0.015);
 }
 
@@ -411,7 +431,7 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
       const R = fpx[i * 4] / 255, G = fpx[i * 4 + 1] / 255, B = fpx[i * 4 + 2] / 255;
       lum0[i] = 0.2126 * R + 0.7152 * G + 0.0722 * B; rg0[i] = (R - G) / (lum0[i] + 0.1);
     }
-    const faceProtect = protectMap(lum0, rg0, faceSkin, dilate(hairSeg, fwFace * 0.02), fwFace, !!face.oval, opts.beard);
+    const faceProtect = protectMap(lum0, rg0, faceSkin, dilate(hairSeg, fwFace * 0.02), fwFace, !!face.oval, opts.beard, opts.moles);
 
     { // open-skin map for this face, softened, into the alpha channel
       const of = new Float32Array(NN); for (let i = 0; i < NN; i++) of[i] = faceSkin[i] && !faceProtect[i] ? 1 : 0;
@@ -486,7 +506,7 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
         // and only small marks are touched there, whatever the level
         const redMax = face.oval ? lv.redMax : Math.min(lv.redMax, 0.08);
         // with mole removal, larger and much darker marks go too
-        const darkMax = opts.moles ? Math.max(lv.darkMax, 0.12) : face.oval ? lv.darkMax : Math.min(lv.darkMax, 0.06), darkCeil = opts.moles ? 0.88 : lv.darkCeil;
+        const darkMax = opts.moles ? Math.max(lv.darkMax, 0.12) : face.oval ? lv.darkMax : Math.min(lv.darkMax, 0.06), darkCeil = opts.moles ? 0.985 : lv.darkCeil; // a mole can be almost black
         // a lower slider means that kind of mark has to be more obvious before it is touched
         const kA = 1 + (1 - opts.acne) * 1.6, kF = opts.freckles > 0 ? 1 + (1 - opts.freckles) * 1.6 : 1;
         const mr = mad(dr, skin), ml = mad(dl, skin), mb = mad(db, skin);
@@ -499,6 +519,8 @@ export async function computeHeal(preview: HTMLCanvasElement, a: Analysis, regio
           found = 0;
           if (opts.acne > 0) found += blobs(dr, skin, Math.max(0.022 * fl, k * mr) * kA, Math.max(0.013 * fl, 0.55 * k * mr) * kA, fw * redMax, spot, near, lA, tol, minOpen);
           if (opts.freckles > 0 || opts.moles) found += blobs(dl, skin, Math.max(0.075 * fl, 3.2 * q * ml) * kF, lo * kF, fw * darkMax, spot, near, lA, tol, minOpen, darkCeil, crowd, lv.crowd);
+          // a mole is compact and very dark: with mole removal on it may sit close to the lips or the edge of the face
+          if (opts.moles) found += blobs(dl, skin, 0.3, 0.16, fw * 0.12, spot, near, lA, tol, minOpen, 0.985, undefined, 1, 0.7);
           if (lv.bright && opts.acne > 0) found += blobs(db, skin, Math.max(0.085 * fl, 3.6 * q * mb) * kA, Math.max(0.055 * fl, 2.4 * q * mb) * kA, fw * 0.035, spot, near, lA, tol, minOpen);
           hole = dilate(spot, Math.max(2, fw * lv.grow));
           let area = 0;

@@ -106,8 +106,8 @@ void main(){
         float lb=max(lum(base),1e-3), l3=max(lum(n3),0.05); float ex=max(lb-l3,0.);
         float sb=(max(base.r,max(base.g,base.b))-min(base.r,min(base.g,base.b)))/max(max(base.r,max(base.g,base.b)),1e-3);
         float s3=(max(n3.r,max(n3.g,n3.b))-min(n3.r,min(n3.g,n3.b)))/max(max(n3.r,max(n3.g,n3.b)),1e-3);
-        float h=smoothstep(0.,0.4,ex/l3)*smoothstep(-0.1,0.3,(s3-sb)/max(s3,0.05))*u_shine*c3;
-        base=mix(base/lb,n3/l3,0.55*h)*(lb-ex*0.5*h);
+        float h=smoothstep(0.,0.3,ex/l3)*smoothstep(-0.15,0.25,(s3-sb)/max(s3,0.05))*u_shine*c3;
+        base=mix(base/lb,n3/l3,0.4*h)*(lb-ex*0.62*h);
       }
       if(u_even>0.){ // pull patchy redness back to the face's broad skin tone
         float ex=max((base.r-base.g)-(n3.r-n3.g),0.)*u_even*c3;
