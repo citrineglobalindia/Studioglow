@@ -41,7 +41,20 @@ The site must be served with `Cross-Origin-Opener-Policy: same-origin` and `Cros
   the skin is the line, and it is lifted. Lines that differ in colour from skin, are much darker than it, or sit by a
   glasses frame are left alone. Regions come from a second landmark mask (`data2` in `buildRegionMask`).
 
-Not built: per-person and age/gender groups, glasses glare removal, nostril clean-up, double chin.
+### Layout and per-person editing
+
+- Presets with live preview tiles on the left, the photo in the middle, the filmstrip along the bottom, and the
+  Portrait retouching panel on the right (master slider, then Blemish removal, Skin retouching, Facial reshape,
+  Teeth, Eyes, Colour, Background; Save preset / Sync / Reset pinned at the bottom).
+- With two or more faces the panel shows **All / Person 1 / Person 2 …** (left to right). `Photo.per` holds what
+  differs for one person; a change under All replaces individual choices for that setting. `buildFaceMap` assigns
+  each pixel to its nearest face, the shaders read that person's amounts from `u_p0..u_p4`, mark removal is computed
+  once per distinct choice and stitched by the same map (`mixHeals`), and `buildWarps` takes one settings object per face.
+- The mark-removal slider *Freckles and acne* runs through the levels: 1–35 Normal, 36–70 Medium, 71–100 Deep.
+- Eight wrinkle regions (forehead, eleven lines, eye, nasal, smile, cheek, marionette, perioral), *Nostril clean-up*
+  and *Double chin* (lifts what hangs below a fixed jaw line).
+
+Not built: age/gender groups, glasses glare removal, body tools.
 
 ## Deploy
 

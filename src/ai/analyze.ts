@@ -60,6 +60,7 @@ export async function analyze(src: HTMLCanvasElement): Promise<Analysis> {
     }
     r.close();
   } catch (e) { console.warn('segmentation failed', e); }
+  faces.sort((p, q) => p[1].x - q[1].x); // left to right, so Person 1 is the leftmost face
   return { faces, skin, person, faceSkin, hair, heals: {}, matte: null };
 }
 

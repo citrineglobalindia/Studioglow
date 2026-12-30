@@ -29,9 +29,9 @@ vec2 warpUV(vec2 uv){
 
 const FS_COPY = HEAD + `uniform sampler2D u_tex; void main(){ o=texture(u_tex,v_uv); }`;
 // face shape + healed blemishes: everything after this pass works on the cleaned-up image
-const FS_WARP = HEAD + WARP + `uniform sampler2D u_tex; uniform sampler2D u_heal; uniform float u_healAmt;
+const FS_WARP = HEAD + WARP + `uniform sampler2D u_tex; uniform sampler2D u_heal; uniform sampler2D u_face; uniform float u_healAmt; uniform float u_hm[8];
 void main(){ vec2 w=warpUV(v_uv); vec3 c=texture(u_tex,w).rgb;
-  if(u_healAmt>0.){ vec3 s=(texture(u_heal,w).rgb*255.-128.)/127.; c+=s*abs(s)*u_healAmt; }
+  if(u_healAmt>0.){ int fi=clamp(int(texture(u_face,w).r*255.+0.5),0,7); vec3 s=(texture(u_heal,w).rgb*255.-128.)/127.; c+=s*abs(s)*u_healAmt*u_hm[fi]; }
   o=vec4(clamp(c,0.,1.),1.); }`;
 const FS_GAUSS = HEAD + `uniform sampler2D u_tex; uniform vec2 u_step; uniform float u_sig;
 void main(){ vec4 s=vec4(0.); float w=0.;
@@ -52,11 +52,12 @@ const FS_PREMASK = HEAD + WARP + `uniform sampler2D u_tex; uniform sampler2D u_m
 void main(){ vec3 c=texture(u_tex,v_uv).rgb; float m=texture(u_mask,warpUV(v_uv)).r; m=mix(m,1.0-m,u_invert); o=vec4(c*m,m); }`;
 
 const FS_MAIN = HEAD + WARP + `
-uniform sampler2D u_a; uniform sampler2D u_s; uniform sampler2D u_b; uniform sampler2D u_l; uniform sampler2D u_l3; uniform sampler2D u_lw; uniform sampler2D u_mask; uniform sampler2D u_mask2; uniform sampler2D u_open;
-uniform float u_even; uniform float u_clean; uniform float u_hasOpen;
-uniform float u_shine,u_bags,u_lips,u_kf,u_kc,u_ks;
+uniform sampler2D u_a; uniform sampler2D u_s; uniform sampler2D u_b; uniform sampler2D u_l; uniform sampler2D u_l3; uniform sampler2D u_lw; uniform sampler2D u_mask; uniform sampler2D u_mask2; uniform sampler2D u_mask3; uniform sampler2D u_mask4; uniform sampler2D u_open; uniform sampler2D u_face;
+uniform float u_hasOpen;
+// one entry per person in the photo: see Renderer.draw for what each component holds
+uniform vec4 u_p0[8]; uniform vec4 u_p1[8]; uniform vec4 u_p2[8]; uniform vec4 u_p3[8]; uniform vec4 u_p4[8];
 uniform float u_hasSkin; uniform float u_hasMask;
-uniform float u_smooth,u_tex,u_blem,u_dc,u_teeth,u_eyes,u_sharp;
+uniform float u_blem,u_sharp;
 uniform float u_expo,u_contrast,u_high,u_shad,u_sat,u_vib; uniform vec3 u_wb;
 vec3 grade(vec3 c){
   c=max(c,0.);
@@ -76,6 +77,13 @@ void main(){
   vec2 muv=warpUV(v_uv);
   vec4 M=u_hasMask>0.5 ? texture(u_mask,muv) : vec4(0.);
   vec4 M2=u_hasMask>0.5 ? texture(u_mask2,muv) : vec4(0.);
+  vec4 M3=u_hasMask>0.5 ? texture(u_mask3,muv) : vec4(0.);
+  vec4 M4=u_hasMask>0.5 ? texture(u_mask4,muv) : vec4(0.);
+  int fi=clamp(int(texture(u_face,muv).r*255.+0.5),0,7);
+  vec4 p0=u_p0[fi], p1=u_p1[fi], p2=u_p2[fi], p3=u_p3[fi], p4=u_p4[fi];
+  float u_smooth=p0.x, u_tex=p0.y, u_even=p0.z, u_clean=p0.w;
+  float u_shine=p1.x, u_dc=p1.y, u_bags=p1.z, u_lips=p1.w;
+  float u_teeth=p2.x, u_eyes=p2.y, u_nost=p2.z;
   float open=u_hasOpen>0.5 ? texture(u_open,muv).a : 1.; // 1 on open skin, 0 on beard, hairline and edges
   vec3 res=A;
   if(u_hasSkin>0.5){
@@ -107,7 +115,7 @@ void main(){
         float dl2=lum(n3)-lum(base); base+=clamp(dl2,-0.04,0.04)*0.35*u_even;
       }
     }
-    float wk=min(M2.g*u_kf+M2.b*u_kc+M2.a*u_ks,1.);
+    float wk=min(M2.g*p3.x+M3.r*p3.y+M2.b*p3.z+M3.g*p3.w+M2.a*p4.x+M3.b*p4.y+M3.a*p4.z+M4.r*p4.w,1.);
     if(wk>0.){
       // A wrinkle is a narrow dark line. u_lw is the skin with such lines closed up, so the gap between it and the
       // skin is the line itself; where a line is found, the sharp dark core left in the fine detail is lifted too.
@@ -127,6 +135,10 @@ void main(){
     res=mix(res,Ln+fine,0.5*uc)+uc*vec3(0.036,0.028,0.022);
     res=mix(res,Ln+fine,0.8*M.a*u_bags*lc*rim); // eye bags: flatten the puffed band under the eye
     res=mix(res,B+fine*0.3,0.85*M2.r*u_lips); // lips: smooth creases and flakes, keep their colour and outline
+    if(u_nost>0.){ // nostrils: the dark opening is evened out, which takes stray hairs and specks with it
+      float dk=smoothstep(0.08,0.35,(lum(Ln)-lum(S))/max(lum(Ln),0.05));
+      res=mix(res,B,M4.g*u_nost*dk);
+    }
   }
   // teeth: only bright, low-saturation pixels inside the mouth
   float l=lum(res); float mx=max(res.r,max(res.g,res.b)); float mn=min(res.r,min(res.g,res.b));
@@ -157,7 +169,7 @@ interface Target { fbo: WebGLFramebuffer; tex: WebGLTexture; w: number; h: numbe
 interface Prog { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null>; }
 interface Tex { tex: WebGLTexture; w: number; h: number; }
 
-export interface RenderInput { settings: Settings; warps: Warps; faceFrac: number; before?: boolean; /** residual clean-up strength on open skin, 0..1 */ clean?: number; /** 0..1: show the original left of this point */ split?: number; }
+export interface RenderInput { settings: Settings; /** retouch settings of each person, in face order; empty means `settings` for everyone */ people?: Settings[]; warps: Warps; faceFrac: number; before?: boolean; /** residual clean-up strength on open skin for each person, 0..1 */ clean?: number[]; /** 0..1: show the original left of this point */ split?: number; }
 
 export class Renderer {
   gl: WebGL2RenderingContext;
@@ -166,6 +178,7 @@ export class Renderer {
   private float: boolean;
   private src: Tex | null = null;
   private mask: Tex | null = null;      // feathered region mask
+  private mask3: Tex | null = null; private mask4: Tex | null = null; private faceMap: Tex | null = null;
   private mask2: Tex | null = null;     // feathered lips / forehead / crow's feet / smile lines
   private matte: Tex | null = null;
   private bgImg: Tex | null = null;
@@ -305,12 +318,22 @@ export class Renderer {
     gl.deleteTexture(raw.tex); this.drop('maskblur'); this.drop('maskblur:h');
     return { tex: keep, w: b.w, h: b.h };
   }
-  setMask(d: { data: Uint8Array; data2?: Uint8Array; w: number; h: number } | null) {
-    if (this.mask) { this.gl.deleteTexture(this.mask.tex); this.mask = null; }
-    if (this.mask2) { this.gl.deleteTexture(this.mask2.tex); this.mask2 = null; }
+  setMask(d: { data: Uint8Array; data2?: Uint8Array; data3?: Uint8Array; data4?: Uint8Array; w: number; h: number } | null) {
+    for (const k of ['mask', 'mask2', 'mask3', 'mask4'] as const) { if (this[k]) { this.gl.deleteTexture(this[k]!.tex); this[k] = null; } }
     if (!d) return;
     this.mask = this.feather(d);
     if (d.data2) this.mask2 = this.feather({ data: d.data2, w: d.w, h: d.h });
+    if (d.data3) this.mask3 = this.feather({ data: d.data3, w: d.w, h: d.h });
+    if (d.data4) this.mask4 = this.feather({ data: d.data4, w: d.w, h: d.h });
+  }
+  /** Which person each part of the photo belongs to (red channel = index into `people`). */
+  setFaceMap(d: { data: Uint8Array; w: number; h: number } | null) {
+    const gl = this.gl;
+    if (this.faceMap) { gl.deleteTexture(this.faceMap.tex); this.faceMap = null; }
+    if (!d) return;
+    this.faceMap = this.rawTex(null, d);
+    gl.bindTexture(gl.TEXTURE_2D, this.faceMap.tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   }
   setMatte(d: { data: Uint8Array; w: number; h: number } | null) {
     if (!d) { if (this.matte) this.gl.deleteTexture(this.matte.tex); this.matte = null; return; }
@@ -340,50 +363,65 @@ export class Renderer {
     }
   }
 
-  private draw({ settings: s, warps, faceFrac, before, clean = 0 }: RenderInput) {
+  private draw({ settings: s, people, warps, faceFrac, before, clean = [] }: RenderInput) {
     const gl = this.gl, src = this.src; if (!src) return;
     const W = src.w, H = src.h, aspect = W / H;
     if (before) { this.pass('copy', null, { u_tex: src.tex }); return; }
     const v = (k: keyof Settings) => (s[k] as number) / 100;
-    const ms = v('master'), vs = (k: keyof Settings) => v(k) * ms; // overall strength scales every skin retouch
     const fs = (faceFrac > 0 ? faceFrac * W : 0.22 * Math.min(W, H)); // face width in pixels
-    const mask = this.mask?.tex ?? this.black;
+    const mask = this.mask?.tex ?? this.black, faceMap = this.faceMap?.tex ?? this.black;
+    // Per-person amounts, already scaled by that person's overall strength. Five vec4 for each of up to 8 people:
+    // p0 smooth, texture, even tone, clean-up | p1 shine, dark circles, eye bags, lips | p2 teeth, eyes, nostrils, -
+    // p3 forehead, eleven, eye, nasal wrinkles | p4 smile, cheek, marionette, perioral wrinkles
+    const ppl = people?.length ? people.slice(0, 8) : [s];
+    const P = [0, 1, 2, 3, 4].map(() => new Float32Array(32)), hm = new Float32Array(8);
+    const any = { skin: false, wide: false, lines: false, heal: false };
+    for (let i = 0; i < 8; i++) {
+      const q = ppl[Math.min(i, ppl.length - 1)], ms = q.master / 100, a = (k: keyof Settings) => (q[k] as number) / 100 * ms;
+      const cl = this.heal ? (clean[Math.min(i, clean.length - 1)] ?? 0) * ms : 0;
+      P[0].set([a('smooth'), q.texture / 100, a('evenTone'), cl], i * 4);
+      P[1].set([a('shine'), a('darkCircles'), a('eyeBags'), a('lipLines')], i * 4);
+      P[2].set([a('teeth'), a('eyes'), a('nostril'), 0], i * 4);
+      P[3].set([a('foreheadWrinkles'), a('elevenLines'), a('crowsFeet'), a('nasalWrinkles')], i * 4);
+      P[4].set([a('smileLines'), a('cheekWrinkles'), a('marionette'), a('perioral')], i * 4);
+      hm[i] = ms;
+      if (i < ppl.length) {
+        const lines = P[3].subarray(i * 4, i * 4 + 4).some(x => x > 0) || P[4].subarray(i * 4, i * 4 + 4).some(x => x > 0);
+        any.lines ||= lines; any.wide ||= a('evenTone') > 0 || a('shine') > 0; any.heal ||= ms > 0;
+        any.skin ||= lines || cl > 0 || ['smooth', 'darkCircles', 'evenTone', 'shine', 'eyeBags', 'lipLines', 'nostril'].some(k => a(k as keyof Settings) > 0);
+      }
+    }
 
     // 1. face shape
     let A = src.tex;
-    const healAmt = this.heal ? ms : 0;
+    const healAmt = this.heal && any.heal ? 1 : 0;
     if (warps.n > 0 || healAmt > 0) {
       const t = this.target('A', W, H);
-      this.pass('warp', t, { u_tex: src.tex, u_heal: this.heal?.tex ?? this.black }, u => { this.warpUniforms(u, warps, aspect); gl.uniform1f(u.u_healAmt ?? null, healAmt); });
+      this.pass('warp', t, { u_tex: src.tex, u_heal: this.heal?.tex ?? this.black, u_face: faceMap }, u => { this.warpUniforms(u, warps, aspect); gl.uniform1f(u.u_healAmt ?? null, healAmt); gl.uniform1fv(u.u_hm ?? null, hm); });
       A = t.tex;
     }
     // 2. frequency layers
     const S = this.blur('S', A, W, H, Math.max(1.2, fs * 0.0045), false).tex;
-    const wrinkles = s.foreheadWrinkles > 0 || s.crowsFeet > 0 || s.smileLines > 0;
-    const needSkin = !!this.mask && ms > 0 && (s.smooth > 0 || s.darkCircles > 0 || s.evenTone > 0 || s.shine > 0 || s.eyeBags > 0 || s.lipLines > 0 || wrinkles || (clean > 0 && !!this.heal));
+    const needSkin = !!this.mask && any.skin;
     let B = this.black, L = this.black, L3 = this.black, Lw = this.black;
     if (needSkin) {
       B = this.blur('B', A, W, H, fs * 0.02, true, 0.075).tex;
       const pm = this.target('pm', W / 2, H / 2, true);
       this.pass('premask', pm, { u_tex: A, u_mask: mask }, u => { this.warpUniforms(u, warps, aspect); gl.uniform1f(u.u_invert ?? null, 0); });
       L = this.blur('L', pm.tex, pm.w, pm.h, fs * 0.04 / 2, true).tex;
-      if (s.evenTone > 0 || s.shine > 0) L3 = this.blur('L3', pm.tex, pm.w, pm.h, fs * 0.2 / 2, true).tex;
-      if (wrinkles) Lw = this.closeLines('Lw', S, W, H, fs * 0.014).tex;
+      if (any.wide) L3 = this.blur('L3', pm.tex, pm.w, pm.h, fs * 0.2 / 2, true).tex;
+      if (any.lines) Lw = this.closeLines('Lw', S, W, H, fs * 0.014).tex;
     }
     // 3. retouch + colour
     const useBg = s.bgMode !== 'none' && !!this.matte && (s.bgMode !== 'image' || !!this.bgImg);
     const C = useBg ? this.target('C', W, H) : null;
     const t = v('temp'), ti = v('tint');
-    this.pass('main', C, { u_a: A, u_s: S, u_b: B, u_l: L, u_l3: L3, u_lw: Lw, u_mask: mask, u_mask2: this.mask2?.tex ?? this.black, u_open: this.heal?.tex ?? this.black }, u => {
-      gl.uniform1f(u.u_clean ?? null, this.heal ? clean * ms : 0); gl.uniform1f(u.u_hasOpen ?? null, this.heal ? 1 : 0);
-      gl.uniform1f(u.u_shine ?? null, vs('shine')); gl.uniform1f(u.u_bags ?? null, vs('eyeBags')); gl.uniform1f(u.u_lips ?? null, vs('lipLines'));
-      gl.uniform1f(u.u_kf ?? null, vs('foreheadWrinkles')); gl.uniform1f(u.u_kc ?? null, vs('crowsFeet')); gl.uniform1f(u.u_ks ?? null, vs('smileLines'));
-      gl.uniform1f(u.u_even ?? null, vs('evenTone'));
+    this.pass('main', C, { u_a: A, u_s: S, u_b: B, u_l: L, u_l3: L3, u_lw: Lw, u_mask: mask, u_mask2: this.mask2?.tex ?? this.black, u_mask3: this.mask3?.tex ?? this.black, u_mask4: this.mask4?.tex ?? this.black, u_open: this.heal?.tex ?? this.black, u_face: faceMap }, u => {
+      gl.uniform1f(u.u_hasOpen ?? null, this.heal ? 1 : 0);
+      P.forEach((arr, i) => gl.uniform4fv(u['u_p' + i] ?? null, arr));
       this.warpUniforms(u, warps, aspect);
       gl.uniform1f(u.u_hasSkin ?? null, needSkin ? 1 : 0); gl.uniform1f(u.u_hasMask ?? null, this.mask ? 1 : 0);
-      gl.uniform1f(u.u_smooth ?? null, vs('smooth')); gl.uniform1f(u.u_tex ?? null, v('texture'));
-      gl.uniform1f(u.u_blem ?? null, 0); gl.uniform1f(u.u_dc ?? null, vs('darkCircles'));
-      gl.uniform1f(u.u_teeth ?? null, vs('teeth')); gl.uniform1f(u.u_eyes ?? null, vs('eyes')); gl.uniform1f(u.u_sharp ?? null, v('sharpen'));
+      gl.uniform1f(u.u_blem ?? null, 0); gl.uniform1f(u.u_sharp ?? null, v('sharpen'));
       gl.uniform1f(u.u_expo ?? null, Math.pow(2, v('exposure') * 1.5)); gl.uniform1f(u.u_contrast ?? null, v('contrast'));
       gl.uniform1f(u.u_high ?? null, v('highlights')); gl.uniform1f(u.u_shad ?? null, v('shadows'));
       gl.uniform1f(u.u_sat ?? null, v('saturation')); gl.uniform1f(u.u_vib ?? null, v('vibrance'));

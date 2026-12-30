@@ -2,74 +2,68 @@ export type Marks = 'off' | 'normal' | 'medium' | 'deep';
 export type BgMode = 'none' | 'remove' | 'color' | 'blur' | 'image';
 
 export interface Settings {
-  // skin
-  master: number; marks: Marks; freckles: number; acne: number; moles: boolean; beardProtect: boolean;
-  shine: number; eyeBags: number; lipLines: number; foreheadWrinkles: number; crowsFeet: number; smileLines: number;
-  smooth: number; texture: number; evenTone: number; darkCircles: number; teeth: number; eyes: number;
-  // face shape
+  // per person
+  master: number; marksAmt: number; marks: Marks; freckles: number; acne: number; moles: boolean; beardProtect: boolean;
+  shine: number; darkCircles: number; eyeBags: number; nostril: number; lipLines: number; doubleChin: number;
+  foreheadWrinkles: number; elevenLines: number; crowsFeet: number; nasalWrinkles: number; smileLines: number; cheekWrinkles: number; marionette: number; perioral: number;
+  smooth: number; texture: number; evenTone: number; teeth: number; eyes: number;
   slim: number; jaw: number; chin: number; nose: number; eyeSize: number; lips: number; smile: number;
-  // colour
+  // whole photo: colour
   exposure: number; contrast: number; highlights: number; shadows: number;
   temp: number; tint: number; saturation: number; vibrance: number; sharpen: number;
-  // background
+  // whole photo: background
   bgMode: BgMode; bgColor: string; bgBlur: number;
 }
 
 export const DEFAULTS: Settings = {
-  master: 100, marks: 'off', freckles: 100, acne: 100, moles: false, beardProtect: true,
-  shine: 0, eyeBags: 0, lipLines: 0, foreheadWrinkles: 0, crowsFeet: 0, smileLines: 0,
-  smooth: 0, texture: 70, evenTone: 0, darkCircles: 0, teeth: 0, eyes: 0,
+  master: 100, marksAmt: 0, marks: 'off', freckles: 100, acne: 100, moles: false, beardProtect: true,
+  shine: 0, darkCircles: 0, eyeBags: 0, nostril: 0, lipLines: 0, doubleChin: 0,
+  foreheadWrinkles: 0, elevenLines: 0, crowsFeet: 0, nasalWrinkles: 0, smileLines: 0, cheekWrinkles: 0, marionette: 0, perioral: 0,
+  smooth: 0, texture: 70, evenTone: 0, teeth: 0, eyes: 0,
   slim: 0, jaw: 0, chin: 0, nose: 0, eyeSize: 0, lips: 0, smile: 0,
   exposure: 0, contrast: 0, highlights: 0, shadows: 0,
   temp: 0, tint: 0, saturation: 0, vibrance: 0, sharpen: 0,
   bgMode: 'none', bgColor: '#ffffff', bgBlur: 50,
 };
 
-export interface SliderDef { key: keyof Settings; label: string; min: number; max: number; }
-export interface Group { id: string; title: string; sliders: SliderDef[]; }
+/** Settings that apply to the whole photo; every other setting can differ from person to person. */
+export const PHOTO_KEYS: (keyof Settings)[] = ['exposure', 'contrast', 'highlights', 'shadows', 'temp', 'tint', 'saturation', 'vibrance', 'sharpen', 'bgMode', 'bgColor', 'bgBlur'];
+
+/** The mark-removal slider runs through the three levels: up to 35 Normal, up to 70 Medium, above that Deep. */
+export const marksOf = (amt: number): Marks => amt <= 0 ? 'off' : amt <= 35 ? 'normal' : amt <= 70 ? 'medium' : 'deep';
+export const MARK_AMOUNT: Record<Marks, number> = { off: 0, normal: 35, medium: 70, deep: 100 };
+
+export interface SliderDef { key: keyof Settings; label: string; min: number; max: number; sub?: boolean; }
+export interface ToggleDef { toggle: 'moles' | 'beardProtect'; label: string; }
+export interface Section { title?: string; items: (SliderDef | ToggleDef)[]; }
+export interface Group { id: string; title: string; open?: boolean; sections: Section[]; }
+const S = (key: keyof Settings, label: string, min = 0, sub = false): SliderDef => ({ key, label, min, max: 100, sub });
 
 export const GROUPS: Group[] = [
-  { id: 'skin', title: 'Blemish removal', sliders: [
-    { key: 'freckles', label: 'Freckles and dark dots', min: 0, max: 100 },
-    { key: 'acne', label: 'Acne and red marks', min: 0, max: 100 },
+  { id: 'blemish', title: 'Blemish removal', open: true, sections: [
+    { title: 'Face refinement', items: [
+      S('marksAmt', 'Freckles and acne'), S('freckles', 'Freckles', 0, true), S('acne', 'Acne', 0, true),
+      { toggle: 'moles', label: 'Face mole removal' },
+      S('shine', 'Reduce face shine'), S('darkCircles', 'Dark circles'), S('eyeBags', 'Eye bags'), S('nostril', 'Nostril clean-up'),
+      S('lipLines', 'Lip wrinkles and flakes'), S('doubleChin', 'Double chin'),
+      { toggle: 'beardProtect', label: 'Beard protection' },
+    ]},
+    { title: 'Facial wrinkles', items: [
+      S('foreheadWrinkles', 'Forehead wrinkles'), S('elevenLines', 'Eleven lines'), S('crowsFeet', 'Eye wrinkles'), S('nasalWrinkles', 'Nasal wrinkles'),
+      S('smileLines', 'Smile line'), S('cheekWrinkles', 'Cheek wrinkles'), S('marionette', 'Marionette lines'), S('perioral', 'Perioral wrinkles'),
+    ]},
   ]},
-  { id: 'refine', title: 'Face refinement', sliders: [
-    { key: 'master', label: 'Overall strength', min: 0, max: 100 },
-    { key: 'shine', label: 'Reduce face shine', min: 0, max: 100 },
-    { key: 'darkCircles', label: 'Dark circles', min: 0, max: 100 },
-    { key: 'eyeBags', label: 'Eye bags', min: 0, max: 100 },
-    { key: 'lipLines', label: 'Lip lines and flakes', min: 0, max: 100 },
-    { key: 'smooth', label: 'Smooth skin', min: 0, max: 100 },
-    { key: 'texture', label: 'Keep texture', min: 0, max: 100 },
-    { key: 'evenTone', label: 'Even skin tone', min: 0, max: 100 },
-    { key: 'teeth', label: 'Whiten teeth', min: 0, max: 100 },
-    { key: 'eyes', label: 'Brighten eyes', min: 0, max: 100 },
-  ]},
-  { id: 'wrinkles', title: 'Facial wrinkles', sliders: [
-    { key: 'foreheadWrinkles', label: 'Forehead and frown lines', min: 0, max: 100 },
-    { key: 'crowsFeet', label: "Crow's feet", min: 0, max: 100 },
-    { key: 'smileLines', label: 'Smile lines', min: 0, max: 100 },
-  ]},
-  { id: 'face', title: 'Face shape', sliders: [
-    { key: 'slim', label: 'Slim face', min: -100, max: 100 },
-    { key: 'jaw', label: 'Jawline', min: -100, max: 100 },
-    { key: 'chin', label: 'Chin length', min: -100, max: 100 },
-    { key: 'nose', label: 'Nose width', min: -100, max: 100 },
-    { key: 'eyeSize', label: 'Eye size', min: -100, max: 100 },
-    { key: 'lips', label: 'Lip fullness', min: -100, max: 100 },
-    { key: 'smile', label: 'Smile', min: -100, max: 100 },
-  ]},
-  { id: 'colour', title: 'Colour', sliders: [
-    { key: 'exposure', label: 'Exposure', min: -100, max: 100 },
-    { key: 'contrast', label: 'Contrast', min: -100, max: 100 },
-    { key: 'highlights', label: 'Highlights', min: -100, max: 100 },
-    { key: 'shadows', label: 'Shadows', min: -100, max: 100 },
-    { key: 'temp', label: 'Warmth', min: -100, max: 100 },
-    { key: 'tint', label: 'Tint', min: -100, max: 100 },
-    { key: 'saturation', label: 'Saturation', min: -100, max: 100 },
-    { key: 'vibrance', label: 'Vibrance', min: -100, max: 100 },
-    { key: 'sharpen', label: 'Sharpen', min: 0, max: 100 },
-  ]},
+  { id: 'skin', title: 'Skin retouching', sections: [{ title: 'Facial skin', items: [S('evenTone', 'Even skin tone'), S('smooth', 'Skin softening'), S('texture', 'Keep texture')] }] },
+  { id: 'face', title: 'Facial reshape', sections: [{ items: [
+    S('slim', 'Face width', -100), S('jaw', 'Jaw', -100), S('chin', 'Chin length', -100), S('nose', 'Nose width', -100),
+    S('eyeSize', 'Eye size', -100), S('lips', 'Lip fullness', -100), S('smile', 'Smile', -100),
+  ]}]},
+  { id: 'teeth', title: 'Teeth', sections: [{ items: [S('teeth', 'Whiten teeth')] }] },
+  { id: 'eyes', title: 'Eyes', sections: [{ items: [S('eyes', 'Brighten eyes')] }] },
+  { id: 'colour', title: 'Colour', sections: [{ items: [
+    S('exposure', 'Exposure', -100), S('contrast', 'Contrast', -100), S('highlights', 'Highlights', -100), S('shadows', 'Shadows', -100),
+    S('temp', 'Warmth', -100), S('tint', 'Tint', -100), S('saturation', 'Saturation', -100), S('vibrance', 'Vibrance', -100), S('sharpen', 'Sharpen'),
+  ]}]},
 ];
 
 export interface Preset { name: string; builtin?: boolean; values: Partial<Settings>; }
@@ -77,7 +71,7 @@ export interface Preset { name: string; builtin?: boolean; values: Partial<Setti
 export const BUILTIN_PRESETS: Preset[] = [
   { name: 'Natural clean-up', builtin: true, values: { marks: 'normal', smooth: 35, texture: 85, evenTone: 40, darkCircles: 30, teeth: 20, eyes: 15 } },
   { name: 'Studio headshot', builtin: true, values: { marks: 'medium', shine: 30, eyeBags: 25, foreheadWrinkles: 30, smooth: 50, texture: 75, evenTone: 60, darkCircles: 45, teeth: 35, eyes: 30, contrast: 8, sharpen: 20, slim: 8 } },
-  { name: 'Wedding glow', builtin: true, values: { marks: 'medium', shine: 40, eyeBags: 35, foreheadWrinkles: 40, crowsFeet: 30, smileLines: 25, lipLines: 30, smooth: 60, texture: 65, evenTone: 70, darkCircles: 50, teeth: 40, eyes: 35, exposure: 6, temp: 10, vibrance: 15, shadows: 12, highlights: -10 } },
+  { name: 'Wedding glow', builtin: true, values: { marks: 'medium', shine: 40, eyeBags: 35, foreheadWrinkles: 40, elevenLines: 40, crowsFeet: 30, smileLines: 25, lipLines: 30, smooth: 60, texture: 65, evenTone: 70, darkCircles: 50, teeth: 40, eyes: 35, exposure: 6, temp: 10, vibrance: 15, shadows: 12, highlights: -10 } },
   { name: 'Soft matte', builtin: true, values: { marks: 'medium', smooth: 45, texture: 70, evenTone: 50, darkCircles: 40, contrast: -12, shadows: 20, saturation: -10, temp: 4 } },
 ];
 
@@ -94,6 +88,7 @@ export function applyPreset(current: Settings, p: Preset): Settings {
   const keep = { bgMode: current.bgMode, bgColor: current.bgColor, bgBlur: current.bgBlur };
   const s = { ...DEFAULTS, ...keep, ...p.values };
   if (!['off', 'normal', 'medium', 'deep'].includes(s.marks)) s.marks = 'off'; // presets saved before mark levels existed
+  if (p.values.marksAmt === undefined) s.marksAmt = MARK_AMOUNT[s.marks]; else s.marks = marksOf(s.marksAmt);
   return s;
 }
 

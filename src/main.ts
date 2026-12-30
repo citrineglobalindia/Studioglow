@@ -2,14 +2,16 @@ import './style.css';
 import { Zip, ZipPassThrough } from 'fflate';
 import { Renderer } from './engine/renderer';
 import { analyze, computeMatte, type Analysis } from './ai/analyze';
-import { buildRegionMask, buildWarps, faceScale, maskToBytes } from './ai/masks';
-import { computeHeal, healStroke, undoStroke, combineHeal, newManual, cleanAmount, type MarkLevel, type Manual } from './ai/heal';
-import { DEFAULTS, GROUPS, BUILTIN_PRESETS, loadUserPresets, saveUserPresets, applyPreset, isEdited, type Settings, type Preset, type BgMode, type Marks } from './settings';
+import { buildRegionMask, buildWarps, buildFaceMap, faceScale, maskToBytes } from './ai/masks';
+import { computeHeal, healStroke, undoStroke, combineHeal, newManual, cleanAmount, type MarkLevel, type Manual, type Heal } from './ai/heal';
+import { DEFAULTS, GROUPS, BUILTIN_PRESETS, PHOTO_KEYS, marksOf, loadUserPresets, saveUserPresets, applyPreset, isEdited, type Settings, type Preset, type BgMode } from './settings';
 
 const PREVIEW_EDGE = 2000;   // long edge of the working preview
 const EXPORT_EDGE = 6000;    // long edge cap for exports
 
-interface Photo { id: number; file: File; name: string; thumb: string; settings: Settings; analysis?: Analysis; w?: number; h?: number; manual?: Manual; }
+interface Photo { id: number; file: File; name: string; thumb: string; settings: Settings; analysis?: Analysis; w?: number; h?: number; manual?: Manual;
+  /** settings that differ for one person, by face number; anything not listed follows `settings` */
+  per?: Record<number, Partial<Settings>>; }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...kids: (Node | string)[]): HTMLElementTagNameMap[K] {
@@ -25,6 +27,8 @@ let userPresets = loadUserPresets();
 let nextId = 1, selectSeq = 0, showBefore = false, exporting = false;
 let region: ReturnType<typeof buildRegionMask> | null = null; // region mask of the current photo
 let compare = false, splitPos = 0.5, healing = false;
+let target: number | 'all' = 'all'; // whose settings the panel is editing: everyone, or one person by face number
+let faceMap: ReturnType<typeof buildFaceMap> | null = null; // which person each part of the current photo belongs to
 let picking = false, brushPx = 26; // hand-picked mark removal: on/off and brush diameter in screen pixels
 
 const canvas = $<HTMLCanvasElement>('canvas'), view = $('view'), stage = $('stage'), empty = $('empty');
@@ -86,6 +90,24 @@ splitEl.addEventListener('pointerdown', e => {
 });
 btnZoom.onclick = () => { if (vt.fit) { const r = view.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, 1); } else fitView(); };
 
+// ---------- people ----------
+const eff = (p: Photo, i: number): Settings => ({ ...p.settings, ...(p.per?.[i] ?? {}) });
+/** Each person's settings, in face order; empty when no face was found. */
+const peopleOf = (p: Photo): Settings[] => (p.analysis?.faces ?? []).slice(0, 8).map((_, i) => eff(p, i));
+/** The settings the panel shows: everyone's, or the selected person's. */
+const shown = (p: Photo): Settings => target === 'all' ? p.settings : eff(p, target);
+function setValue<K extends keyof Settings>(p: Photo, key: K, value: Settings[K]) {
+  if (target === 'all' || PHOTO_KEYS.includes(key)) {
+    p.settings[key] = value;
+    if (p.per) for (const o of Object.values(p.per)) delete o[key]; // a change for everyone replaces individual choices
+  } else ((p.per ??= {})[target] ??= {})[key] = value;
+  if (key === 'marksAmt') setValue(p, 'marks', marksOf(value as number));
+}
+const renderInput = (p: Photo, aspect: number) => {
+  const faces = p.analysis?.faces ?? [], ppl = peopleOf(p);
+  return { settings: p.settings, people: ppl, warps: buildWarps(faces, ppl.length ? ppl : p.settings, aspect), faceFrac: faceScale(faces), clean: (ppl.length ? ppl : [p.settings]).map(q => cleanAmount(q.marks)) };
+};
+
 // ---------- rendering ----------
 let queued = false;
 function schedule() {
@@ -93,8 +115,7 @@ function schedule() {
   requestAnimationFrame(() => {
     queued = false;
     if (!renderer || !current || !preview) return;
-    const faces = current.analysis?.faces ?? [];
-    try { renderer.render({ settings: current.settings, warps: buildWarps(faces, current.settings, preview.width / preview.height), faceFrac: faceScale(faces), before: showBefore, split: compare ? splitPos : undefined, clean: cleanAmount(current.settings.marks) }); }
+    try { renderer.render({ ...renderInput(current, preview.width / preview.height), before: showBefore, split: compare ? splitPos : undefined }); }
     catch (e) { fail('Could not draw the photo', e); }
   });
 }
@@ -103,7 +124,7 @@ function describe() {
   if (!current) { statusEl.textContent = ''; return; }
   const a = current.analysis, n = a?.faces.length ?? 0;
   const size = current.w ? `${current.w} × ${current.h}` : '';
-  const h = current.settings.marks === 'off' ? null : a?.heals[healKey(current.settings)];
+  const keys = healKeys(current), h = keys.length > 1 || current.settings.marks === 'off' ? null : a?.heals[keys[0]];
   const picks = current.manual?.undo.length ?? 0;
   const healed = [h ? `${h.spots} mark${h.spots === 1 ? '' : 's'} removed` : '', picks ? `${picks} picked by hand` : ''].filter(Boolean).join(' + ');
   statusEl.textContent = [current.name, size, a ? (n === 0 ? 'no face found' : n === 1 ? '1 face' : `${n} faces`) : '', healed].filter(Boolean).join(', ');
@@ -125,7 +146,27 @@ async function ensureMatte(seq: number) {
 /** Mark removal is computed once per combination of these choices and kept for the photo. */
 const step = (v: number) => Math.round(v / 25) * 25;
 const healKey = (s: Settings) => `${s.marks}|${step(s.freckles)}|${step(s.acne)}|${s.moles ? 1 : 0}|${s.beardProtect ? 1 : 0}`;
-const autoHeal = (p: Photo) => p.analysis?.heals[healKey(p.settings)];
+const healOpts = (s: Settings) => ({ freckles: step(s.freckles) / 100, acne: step(s.acne) / 100, moles: s.moles, beard: s.beardProtect });
+/** One key per person (or one for the photo when no face was found). */
+const healKeys = (p: Photo) => { const ppl = peopleOf(p); return ppl.length ? ppl.map(healKey) : [healKey(p.settings)]; };
+/** People with different mark-removal choices: each part of the photo takes the result made with its own person's choices. */
+function mixHeals(a: Analysis, keys: string[], fm: { data: Uint8Array; w: number; h: number } | null): Heal | null | undefined {
+  if (!fm || new Set(keys).size === 1) return a.heals[keys[0]];
+  const id = 'mix:' + keys.join('/');
+  if (a.heals[id] !== undefined) return a.heals[id];
+  const hs = keys.map(k => a.heals[k]), base = hs.find(h => h);
+  if (!base) return null;
+  const out = new Uint8Array(base.data), { w, h } = base;
+  for (let y = 0; y < h; y++) {
+    const fy = Math.min(fm.h - 1, Math.floor(y * fm.h / h)) * fm.w;
+    for (let x = 0; x < w; x++) {
+      const src = hs[Math.min(hs.length - 1, fm.data[(fy + Math.min(fm.w - 1, Math.floor(x * fm.w / w))) * 4])];
+      if (src && src !== base) { const i = (y * w + x) * 4; out[i] = src.data[i]; out[i + 1] = src.data[i + 1]; out[i + 2] = src.data[i + 2]; out[i + 3] = src.data[i + 3]; }
+    }
+  }
+  return a.heals[id] = { ...base, data: out };
+}
+const autoHeal = (p: Photo) => p.analysis ? mixHeals(p.analysis, healKeys(p), faceMap) : undefined;
 
 /** Sends the automatic result plus any hand-picked removals to the renderer. */
 function applyHeal() {
@@ -160,23 +201,27 @@ function startPick(e: PointerEvent) {
 /** Runs face mark removal for the current photo; each combination of choices is computed once per photo. */
 async function ensureHeal(seq: number) {
   const p = current; if (!p || !p.analysis || !preview || !renderer || !region || healing) return;
-  const s = p.settings, key = healKey(s);
-  if (p.analysis.heals[key] === undefined) {
-    healing = true; if (s.marks !== 'off') busy('Removing face marks…');
+  const ppl = peopleOf(p), list = ppl.length ? ppl : [p.settings], sig = healKeys(p).join('/');
+  const todo = list.filter((s, i) => p.analysis!.heals[healKey(s)] === undefined && list.findIndex(q => healKey(q) === healKey(s)) === i);
+  if (todo.length) {
+    healing = true;
     try {
-      await new Promise(r => setTimeout(r, 30));
-      p.analysis.heals[key] = await computeHeal(preview, p.analysis, region, s.marks as MarkLevel | 'off', { freckles: step(s.freckles) / 100, acne: step(s.acne) / 100, moles: s.moles, beard: s.beardProtect }, busy);
-    } catch (e) { console.warn('mark removal failed', e); p.analysis.heals[key] = null; }
-    finally { healing = false; }
+      for (const s of todo) {
+        if (s.marks !== 'off') busy('Removing face marks…');
+        await new Promise(r => setTimeout(r, 30));
+        try { p.analysis.heals[healKey(s)] = await computeHeal(preview, p.analysis, region, s.marks as MarkLevel | 'off', healOpts(s), busy); }
+        catch (e) { console.warn('mark removal failed', e); p.analysis.heals[healKey(s)] = null; }
+      }
+    } finally { healing = false; }
     if (seq !== selectSeq) return;
     busy(null);
-    if (current === p && healKey(p.settings) !== key) { void ensureHeal(seq); return; } // choices changed while working
+    if (current === p && healKeys(p).join('/') !== sig) { void ensureHeal(seq); return; } // choices changed while working
   }
   if (current === p) applyHeal();
 }
 
 async function select(p: Photo) {
-  const seq = ++selectSeq; current = p;
+  const seq = ++selectSeq; current = p; target = 'all'; faceMap = null; drawPeople();
   renderFrames(); syncControls(); setEnabled();
   empty.hidden = true; view.hidden = false;
   try {
@@ -187,7 +232,7 @@ async function select(p: Photo) {
     preview = toCanvas(bmp, PREVIEW_EDGE); bmp.close();
     renderer ??= new Renderer(canvas);
     renderer.setImage(preview, preview.width, preview.height);
-    renderer.setMask(null); renderer.setMatte(null); renderer.setHeal(null); region = null;
+    renderer.setMask(null); renderer.setMatte(null); renderer.setHeal(null); renderer.setFaceMap(null); region = null;
     fitView(); schedule(); describe();
     if (!p.analysis) {
       busy('Finding faces and skin…');
@@ -198,11 +243,13 @@ async function select(p: Photo) {
     }
     region = buildRegionMask(p.analysis, preview.width / preview.height);
     renderer.setMask(region);
+    faceMap = p.analysis.faces.length > 1 ? buildFaceMap(p.analysis.faces, preview.width / preview.height) : null;
+    renderer.setFaceMap(faceMap); drawPeople();
     await ensureHeal(seq);
     if (seq !== selectSeq) return;
     await ensureMatte(seq);
     if (seq !== selectSeq) return;
-    busy(null); describe(); syncControls(); schedule();
+    busy(null); describe(); syncControls(); drawLooks(); schedule();
   } catch (e) { if (seq === selectSeq) { busy(null); fail('Could not open this photo', e); } }
 }
 
@@ -254,7 +301,7 @@ function renderFrames() {
     const b = el('button', { className: 'frame', title: p.name });
     b.setAttribute('aria-current', String(p === current));
     b.append(el('img', { src: p.thumb, alt: p.name }), el('span', { className: 'no', textContent: String(i + 1).padStart(2, '0') }));
-    if (isEdited(p.settings)) b.append(el('span', { className: 'dot', title: 'Edited' }));
+    if (isEdited(p.settings) || Object.values(p.per ?? {}).some(o => Object.keys(o).length)) b.append(el('span', { className: 'dot', title: 'Edited' }));
     b.onclick = () => { if (p !== current) void select(p); };
     const x = el('button', { className: 'x', textContent: '✕', title: 'Remove from this session' });
     x.setAttribute('aria-label', `Remove ${p.name}`);
@@ -282,108 +329,129 @@ btnBefore.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Ent
 btnBefore.addEventListener('keyup', () => before(false));
 
 // ---------- panel ----------
-const panel = $('panel');
-const controls: (() => void)[] = []; // each refreshes one control from current settings
+const panel = $('panel'), looksEl = $('looks'), peopleEl = $('people');
+const controls: (() => void)[] = []; // each refreshes one control from the settings being edited
 
 function changed() { renderFrames(); schedule(); void ensureHeal(selectSeq); }
 function group(title: string, open: boolean, ...kids: Node[]) {
   const d = el('details', { className: 'group', open }); d.append(el('summary', { textContent: title }), el('div', { className: 'body' }, ...kids)); return d;
 }
-function slider(key: keyof Settings, label: string, min: number, max: number) {
+const LEVEL_NAME = { off: 'Off', normal: 'Normal', medium: 'Medium', deep: 'Deep' };
+function slider(key: keyof Settings, label: string, min: number, max: number, sub = false) {
   const id = `s-${key}`;
   const input = el('input', { type: 'range', id, min: String(min), max: String(max), step: '1' });
   const out = el('output'); out.htmlFor.add(id);
   const refresh = () => {
-    const v = (current?.settings[key] ?? DEFAULTS[key]) as number;
-    input.value = String(v); input.disabled = !current; out.textContent = String(v); out.classList.toggle('set', v !== DEFAULTS[key]);
+    const v = (current ? shown(current)[key] : DEFAULTS[key]) as number;
+    input.value = String(v); input.disabled = !current; out.classList.toggle('set', v !== DEFAULTS[key]);
+    out.textContent = key === 'marksAmt' ? `${LEVEL_NAME[marksOf(v)]} ${v}` : String(v);
   };
-  input.oninput = () => { if (!current) return; (current.settings[key] as number) = Number(input.value); refresh(); changed(); };
-  const row = el('div', { className: 'row', title: 'Double-click to reset' }, el('label', { htmlFor: id, textContent: label }), out, input);
-  row.ondblclick = () => { if (!current) return; (current.settings[key] as number) = DEFAULTS[key] as number; refresh(); changed(); };
+  const set = (v: number) => { if (!current) return; setValue(current, key, v as never); syncControls(); changed(); };
+  input.oninput = () => set(Number(input.value));
+  const row = el('div', { className: sub ? 'row sub' : 'row', title: 'Double-click to reset' }, el('label', { htmlFor: id, textContent: label }), out, input);
+  row.ondblclick = () => set(DEFAULTS[key] as number);
   controls.push(refresh); return row;
+}
+function toggle(key: 'moles' | 'beardProtect', label: string) {
+  const id = `t-${key}`, box = el('input', { type: 'checkbox', id });
+  box.onchange = () => { if (!current) return; setValue(current, key, box.checked); changed(); };
+  controls.push(() => { box.checked = current ? shown(current)[key] : DEFAULTS[key]; box.disabled = !current; });
+  return el('label', { className: 'switch', htmlFor: id }, el('span', { textContent: label }), box, el('i'));
 }
 function syncControls() { for (const c of controls) c(); }
 
-function buildPanel() {
-  // presets
-  const chips = el('div', { className: 'chips' });
-  const drawChips = () => chips.replaceChildren(...[...BUILTIN_PRESETS, ...userPresets].map(p => {
-    const c = el('button', { className: 'chip', textContent: p.name });
-    c.onclick = () => { if (!current) return; current.settings = applyPreset(current.settings, p); syncControls(); changed(); };
-    if (!p.builtin) {
-      const d = el('span', { className: 'del', textContent: '✕', title: `Delete preset ${p.name}` });
-      d.onclick = e => { e.stopPropagation(); userPresets = userPresets.filter(x => x !== p); saveUserPresets(userPresets); drawChips(); };
-      c.append(d);
-    }
-    return c;
-  }));
-  drawChips();
-  const nameIn = el('input', { type: 'text', placeholder: 'Name this look', maxLength: 40 }); nameIn.setAttribute('aria-label', 'Preset name');
-  const saveBtn = el('button', { className: 'btn small', textContent: 'Save preset' });
-  const save = () => {
-    const name = nameIn.value.trim(); if (!current || !name) { nameIn.focus(); return; }
-    const { bgMode, bgColor, bgBlur, ...values } = current.settings; void bgMode; void bgColor; void bgBlur;
-    const p: Preset = { name, values };
-    userPresets = [...userPresets.filter(x => x.name !== name), p]; saveUserPresets(userPresets); nameIn.value = ''; drawChips();
-  };
-  saveBtn.onclick = save; nameIn.onkeydown = e => { if (e.key === 'Enter') save(); };
-  const copyAll = el('button', { className: 'btn small', textContent: 'Copy edits to all photos' });
-  copyAll.onclick = () => {
-    if (!current) return;
-    for (const p of photos) if (p !== current) p.settings = { ...current.settings };
-    renderFrames(); statusEl.textContent = `Copied these edits to ${photos.length - 1} other photo${photos.length === 2 ? '' : 's'}.`;
-  };
-  const reset = el('button', { className: 'btn small', textContent: 'Reset photo' });
-  reset.onclick = () => { if (!current) return; current.settings = { ...DEFAULTS }; current.manual = undefined; syncControls(); changed(); };
-  panel.append(group('Looks', true, chips, el('div', { className: 'inline' }, nameIn, saveBtn), el('div', { className: 'actions' }, copyAll, reset)));
+/** A square crop of the photo around one face (or its middle), drawn from `src` into a small canvas. */
+function cropTo(dst: HTMLCanvasElement, src: HTMLCanvasElement, face: number, spread: number) {
+  const f = current?.analysis?.faces[face], W = src.width, H = src.height;
+  let cx = W / 2, cy = H / 2, side = Math.min(W, H);
+  if (f) { cx = (f[234].x + f[454].x) / 2 * W; cy = (f[10].y + f[152].y) / 2 * H; side = Math.min(side, Math.hypot((f[454].x - f[234].x) * W, (f[454].y - f[234].y) * H) * spread); }
+  const x = Math.max(0, Math.min(W - side, cx - side / 2)), y = Math.max(0, Math.min(H - side, cy - side / 2));
+  const c = dst.getContext('2d')!; c.imageSmoothingQuality = 'high'; c.drawImage(src, x, y, side, side, 0, 0, dst.width, dst.height);
+}
 
-  // slider groups
+/** Who the panel edits: everyone, or one person picked by their face. */
+function drawPeople() {
+  const n = Math.min(8, current?.analysis?.faces.length ?? 0);
+  peopleEl.hidden = n < 2;
+  if (n < 2) { peopleEl.replaceChildren(); return; }
+  const chip = (t: number | 'all', label: string) => {
+    const b = el('button', { className: 'who' }); b.setAttribute('aria-pressed', String(target === t));
+    if (t !== 'all' && preview) { const c = el('canvas', { width: 44, height: 44 }); cropTo(c, preview, t, 1.5); b.append(c); }
+    b.append(el('span', { textContent: label }));
+    b.onclick = () => { target = t; drawPeople(); syncControls(); };
+    return b;
+  };
+  peopleEl.replaceChildren(chip('all', 'All'), ...Array.from({ length: n }, (_, i) => chip(i, `Person ${i + 1}`)));
+}
+
+/** Preset tiles, each showing the current photo with that look. */
+function drawLooks() {
+  const list: Preset[] = [{ name: 'No effects', builtin: true, values: {} }, ...BUILTIN_PRESETS, ...userPresets];
+  const ready = !!current?.analysis && !!renderer && !!preview;
+  looksEl.replaceChildren(...list.map(p => {
+    const pic = el('canvas', { width: 180, height: 180 });
+    if (ready) {
+      const s = applyPreset({ ...current!.settings, bgMode: 'none' }, p), faces = current!.analysis!.faces;
+      try {
+        renderer!.render({ settings: s, people: faces.map(() => s), warps: buildWarps(faces, s, preview!.width / preview!.height), faceFrac: faceScale(faces), clean: [cleanAmount(s.marks)] });
+        cropTo(pic, canvas, 0, 2.2);
+      } catch { /* the tile stays blank */ }
+    }
+    const b = el('button', { className: 'tile', disabled: !current }, pic, el('span', { textContent: p.name }));
+    b.onclick = () => {
+      if (!current) return;
+      if (target === 'all') { current.settings = applyPreset(current.settings, p); current.per = undefined; }
+      else { const s = applyPreset(DEFAULTS, p); for (const k of Object.keys(DEFAULTS) as (keyof Settings)[]) if (!PHOTO_KEYS.includes(k)) setValue(current, k, s[k] as never); }
+      syncControls(); changed();
+    };
+    const cell = el('div', { className: 'tile-cell' }, b);
+    if (!p.builtin) {
+      const d = el('button', { className: 'x', textContent: '✕', title: `Delete preset ${p.name}` });
+      d.onclick = () => { userPresets = userPresets.filter(x => x !== p); saveUserPresets(userPresets); drawLooks(); };
+      cell.append(d);
+    }
+    return cell;
+  }));
+  schedule();
+}
+
+function buildPanel() {
+  const body = $('panelBody'), foot = $('panelFoot');
+  $('panelHead').append(slider('master', 'Master slider', 0, 100));
+
   for (const g of GROUPS) {
-    const kids: Node[] = g.sliders.map(s => slider(s.key, s.label, s.min, s.max));
-    if (g.id === 'skin') {
-      const levels: [Marks, string][] = [['off', 'Off'], ['normal', 'Normal'], ['medium', 'Medium'], ['deep', 'Deep']];
-      const segM = el('div', { className: 'seg' }); segM.setAttribute('role', 'group'); segM.setAttribute('aria-label', 'Remove face marks');
-      for (const [m, label] of levels) {
-        const b = el('button', { textContent: label });
-        b.onclick = () => { if (!current) return; current.settings.marks = m; syncControls(); changed(); };
-        controls.push(() => { b.setAttribute('aria-pressed', String((current?.settings.marks ?? 'off') === m)); b.disabled = !current; });
-        segM.append(b);
+    const kids: Node[] = [];
+    for (const sec of g.sections) {
+      if (sec.title) kids.push(el('h3', { className: 'sec', textContent: sec.title }));
+      for (const it of sec.items) kids.push('toggle' in it ? toggle(it.toggle, it.label) : slider(it.key, it.label, it.min, it.max, it.sub));
+      if (g.id === 'blemish' && sec.title === 'Face refinement') {
+        // hand-picked removal
+        const pickBtn = el('button', { className: 'btn small', textContent: 'Pick marks by hand' });
+        const undoBtn = el('button', { className: 'btn small', textContent: 'Undo pick' });
+        const clearBtn = el('button', { className: 'btn small', textContent: 'Clear picks' });
+        const sizeIn = el('input', { type: 'range', id: 'brushSize', min: '8', max: '90', step: '1', value: String(brushPx) });
+        const sizeOut = el('output', { textContent: String(brushPx) });
+        const sizeRow = el('div', { className: 'row' }, el('label', { htmlFor: 'brushSize', textContent: 'Brush size' }), sizeOut, sizeIn);
+        const pickNote = el('p', { className: 'note', textContent: 'Click a mark, or drag across it. Only the area under the brush changes. Scroll to zoom in; hold Alt and drag to move the photo.' });
+        sizeIn.oninput = () => { brushPx = Number(sizeIn.value); sizeOut.textContent = sizeIn.value; };
+        pickBtn.onclick = () => { if (!current) return; picking = !picking; view.classList.toggle('picking', picking); if (!picking) brushEl.hidden = true; syncControls(); };
+        undoBtn.onclick = () => { if (current?.manual && undoStroke(current.manual)) { applyHeal(); syncControls(); } };
+        clearBtn.onclick = () => { if (!current?.manual) return; current.manual = undefined; applyHeal(); syncControls(); };
+        controls.push(() => {
+          const n = current?.manual?.undo.length ?? 0;
+          if (!current && picking) { picking = false; view.classList.remove('picking'); brushEl.hidden = true; }
+          pickBtn.disabled = !current; pickBtn.classList.toggle('on', picking); pickBtn.textContent = picking ? 'Done picking' : 'Pick marks by hand';
+          undoBtn.disabled = clearBtn.disabled = !n; sizeRow.hidden = pickNote.hidden = !picking;
+        });
+        kids.push(el('div', { className: 'actions' }, pickBtn, undoBtn, clearBtn), sizeRow, pickNote);
       }
-      const toggle = (key: 'moles' | 'beardProtect', label: string) => {
-        const id = `t-${key}`, box = el('input', { type: 'checkbox', id });
-        box.onchange = () => { if (!current) return; current.settings[key] = box.checked; changed(); };
-        controls.push(() => { box.checked = current?.settings[key] ?? DEFAULTS[key]; box.disabled = !current; });
-        return el('label', { className: 'switch', htmlFor: id }, el('span', { textContent: label }), box, el('i'));
-      };
-      kids.push(toggle('moles', 'Remove moles'), toggle('beardProtect', 'Protect beard and stubble'));
-      // hand-picked removal
-      const pickBtn = el('button', { className: 'btn small', textContent: 'Pick marks by hand' });
-      const undoBtn = el('button', { className: 'btn small', textContent: 'Undo pick' });
-      const clearBtn = el('button', { className: 'btn small', textContent: 'Clear picks' });
-      const sizeIn = el('input', { type: 'range', id: 'brushSize', min: '8', max: '90', step: '1', value: String(brushPx) });
-      const sizeOut = el('output', { textContent: String(brushPx) });
-      const sizeRow = el('div', { className: 'row' }, el('label', { htmlFor: 'brushSize', textContent: 'Brush size' }), sizeOut, sizeIn);
-      const pickNote = el('p', { className: 'note', textContent: 'Click a mark, or drag across it. Only the area under the brush changes. Scroll to zoom in; hold Alt and drag to move the photo.' });
-      sizeIn.oninput = () => { brushPx = Number(sizeIn.value); sizeOut.textContent = sizeIn.value; };
-      pickBtn.onclick = () => { if (!current) return; picking = !picking; view.classList.toggle('picking', picking); if (!picking) brushEl.hidden = true; syncControls(); };
-      undoBtn.onclick = () => { if (current?.manual && undoStroke(current.manual)) { applyHeal(); syncControls(); } };
-      clearBtn.onclick = () => { if (!current?.manual) return; current.manual = undefined; applyHeal(); syncControls(); };
-      controls.push(() => {
-        const n = current?.manual?.undo.length ?? 0;
-        if (!current && picking) { picking = false; view.classList.remove('picking'); brushEl.hidden = true; }
-        pickBtn.disabled = !current; pickBtn.classList.toggle('on', picking); pickBtn.textContent = picking ? 'Done picking' : 'Pick marks by hand';
-        undoBtn.disabled = clearBtn.disabled = !n; sizeRow.hidden = pickNote.hidden = !picking;
-      });
-      kids.unshift(el('div', { className: 'field' }, el('span', { className: 'field-label', textContent: 'Remove face marks' }), segM,
-        el('p', { className: 'note', textContent: 'Normal clears obvious spots, Medium adds fainter ones, Deep clears every dot it can find and evens what is left. Hairline, ears, lips, a bindi and the shape of the nose are left untouched.' }),
-        el('div', { className: 'actions' }, pickBtn, undoBtn, clearBtn), sizeRow, pickNote));
     }
     if (g.id === 'face') {
       const note = el('p', { className: 'note' });
-      controls.push(() => { const none = !!current?.analysis && current.analysis.faces.length === 0; note.hidden = !none; note.textContent = none ? 'No face was found in this photo, so face shape, teeth, eyes and dark circles have no effect here.' : ''; });
+      controls.push(() => { const none = !!current?.analysis && current.analysis.faces.length === 0; note.hidden = !none; note.textContent = none ? 'No face was found in this photo, so reshaping, wrinkles, teeth, eyes and dark circles have no effect here.' : ''; });
       kids.unshift(note);
     }
-    panel.append(group(g.title, g.id === 'skin' || g.id === 'refine', ...kids));
+    body.append(group(g.title, !!g.open, ...kids));
   }
 
   // background
@@ -421,8 +489,27 @@ function buildPanel() {
     bgNote.textContent = m === 'remove' ? 'Exports as a PNG with a transparent background.' : m === 'image' && !bgImage ? 'Choose an image to place behind the subject.' : '';
     bgNote.hidden = !bgNote.textContent;
   });
-  panel.append(group('Background', true, seg, colourRow, blurRow, imgRow, bgNote));
-  syncControls();
+  body.append(group('Background', false, seg, colourRow, blurRow, imgRow, bgNote));
+
+  // save preset, sync, reset
+  const nameIn = el('input', { type: 'text', placeholder: 'Name this look', maxLength: 40 }); nameIn.setAttribute('aria-label', 'Preset name');
+  const saveBtn = el('button', { className: 'btn', textContent: 'Save preset' });
+  const save = () => {
+    const name = nameIn.value.trim(); if (!current || !name) { nameIn.focus(); return; }
+    const { bgMode, bgColor, bgBlur, ...values } = shown(current); void bgMode; void bgColor; void bgBlur;
+    userPresets = [...userPresets.filter(x => x.name !== name), { name, values }]; saveUserPresets(userPresets); nameIn.value = ''; drawLooks();
+  };
+  saveBtn.onclick = save; nameIn.onkeydown = e => { if (e.key === 'Enter') save(); };
+  const sync = el('button', { className: 'btn', textContent: 'Sync', title: 'Copy these edits to every other photo' });
+  sync.onclick = () => {
+    if (!current || photos.length < 2) return;
+    for (const p of photos) if (p !== current) { p.settings = { ...current.settings }; p.per = undefined; }
+    renderFrames(); statusEl.textContent = `Copied these edits to ${photos.length - 1} other photo${photos.length === 2 ? '' : 's'}.`;
+  };
+  const reset = el('button', { className: 'btn', textContent: 'Reset', title: 'Remove every edit from this photo' });
+  reset.onclick = () => { if (!current) return; current.settings = { ...DEFAULTS }; current.per = undefined; current.manual = undefined; syncControls(); changed(); };
+  foot.append(nameIn, el('div', { className: 'foot-actions' }, saveBtn, sync, reset));
+  drawLooks(); syncControls();
 }
 
 // ---------- export ----------
@@ -438,14 +525,15 @@ async function renderFull(p: Photo): Promise<{ blob: Blob; name: string }> {
   const a = p.analysis, s = p.settings;
   if (s.bgMode !== 'none' && !a.matte) { try { a.matte = await computeMatte(getSmall()); } catch { a.matte = a.person; } }
   const reg = buildRegionMask(a, aspect);
-  const hk = healKey(s);
-  if (a.heals[hk] === undefined) { try { a.heals[hk] = await computeHeal(getSmall(), a, reg, s.marks as MarkLevel | 'off', { freckles: step(s.freckles) / 100, acne: step(s.acne) / 100, moles: s.moles, beard: s.beardProtect }); } catch { a.heals[hk] = null; } }
+  const ppl = peopleOf(p), list = ppl.length ? ppl : [s];
+  for (const q of list) { const k = healKey(q); if (a.heals[k] === undefined) { try { a.heals[k] = await computeHeal(getSmall(), a, reg, q.marks as MarkLevel | 'off', healOpts(q)); } catch { a.heals[k] = null; } } }
+  const fm = a.faces.length > 1 ? buildFaceMap(a.faces, aspect) : null;
   exportR.setImage(full, full.width, full.height);
-  exportR.setMask(reg);
-  exportR.setHeal(combineHeal(a.heals[hk], p.manual));
+  exportR.setMask(reg); exportR.setFaceMap(fm);
+  exportR.setHeal(combineHeal(mixHeals(a, list.map(healKey), fm), p.manual));
   exportR.setMatte(s.bgMode !== 'none' && a.matte ? maskToBytes(a.matte) : null);
   exportR.setBackgroundImage(bgImage, bgImage?.width, bgImage?.height);
-  exportR.render({ settings: s, warps: buildWarps(a.faces, s, aspect), faceFrac: faceScale(a.faces), clean: cleanAmount(s.marks) });
+  exportR.render(renderInput(p, aspect));
   const png = s.bgMode === 'remove' && !!a.matte;
   const blob = await new Promise<Blob>((res, rej) => exportR!.canvas.toBlob(b => b ? res(b) : rej(new Error('the browser could not encode the image')), png ? 'image/png' : 'image/jpeg', 0.93));
   return { blob, name: p.name.replace(/\.[^.]+$/, '') + '-retouched.' + (png ? 'png' : 'jpg') };
